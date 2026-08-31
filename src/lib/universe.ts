@@ -9,9 +9,18 @@ export const STABLE_BASES = new Set([
   "USD1",
   "USDP",
   "PAXG",
+  "RLUSD",
+  "PYUSD",
+  "USDY",
+  "AEUR",
+  "EURI",
+  "EUR",
+  "TRY",
+  "BRL",
+  "FDUSD",
 ]);
 
-export const MAJOR_EXCLUDES = new Set(["BTC", "ETH", "WBTC", "BETH", "STETH"]);
+export const MAJOR_EXCLUDES = new Set(["BTC", "ETH", "WBTC", "BETH", "STETH", "BNB"]);
 
 export const MEME_BASES = new Set([
   "DOGE",
@@ -40,6 +49,8 @@ export const MEME_BASES = new Set([
   "HMSTR",
   "DOGS",
   "MEW",
+  "PUMP",
+  "BMT",
   "PENGU",
   "TRUMP",
   "MELANIA",
@@ -139,7 +150,7 @@ export const TICKER_ALIASES: Record<string, string[]> = {
   HBAR: ["hedera"],
   TON: ["toncoin"],
   TRX: ["tron"],
-  BNB: ["bnb", "binance coin"],
+  PUMP: ["pump.fun", "pump fun"],
 };
 
 export const BULLISH_WORDS = [

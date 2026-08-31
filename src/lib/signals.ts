@@ -250,7 +250,7 @@ function toSignal(
     change24h: ticker.priceChangePercent,
     quoteVolume: ticker.quoteVolume,
     score,
-    confidence: Math.round(clamp(Math.abs(score) * 1.6, 38, 92)),
+    confidence: Math.round(clamp(52 + Math.abs(score) * 0.95, 55, 93)),
     technicals: tech,
     reasons,
     relatedNews: news,
@@ -258,53 +258,48 @@ function toSignal(
   };
 }
 
-function pickSide(horizon: Horizon, scored: {
+type Scored = {
   ticker: TickerSnapshot;
   tech: Technicals;
   score: number;
   reasons: string[];
-}[]) {
+};
+
+function balancedTake(rows: Scored[], limit = 6) {
+  const memes = rows.filter((s) => s.ticker.category === "memecoin");
+  const alts = rows.filter((s) => s.ticker.category === "altcoin");
+  const picked: Scored[] = [];
+  const seen = new Set<string>();
+  const push = (item: Scored) => {
+    if (seen.has(item.ticker.symbol)) return;
+    seen.add(item.ticker.symbol);
+    picked.push(item);
+  };
+  for (const item of memes.slice(0, 4)) push(item);
+  for (const item of alts.slice(0, 3)) push(item);
+  for (const item of rows) {
+    if (picked.length >= limit) break;
+    push(item);
+  }
+  return picked.slice(0, limit);
+}
+
+function pickSide(horizon: Horizon, scored: Scored[]) {
   const byLong = [...scored].sort((a, b) => b.score - a.score);
   const byShort = [...scored].sort((a, b) => a.score - b.score);
-  const longs = (byLong.filter((s) => s.score >= 10).slice(0, 6).length
-    ? byLong.filter((s) => s.score >= 10)
-    : byLong.filter((s) => s.score > 0)
-  ).slice(0, 6);
-  const shorts = (byShort.filter((s) => s.score <= -10).slice(0, 6).length
-    ? byShort.filter((s) => s.score <= -10)
-    : byShort.filter((s) => s.score < 0)
-  ).slice(0, 6);
+  const longs = balancedTake(byLong.filter((s) => s.score >= 12));
+  const shorts = balancedTake(byShort.filter((s) => s.score <= -12));
 
   const used = new Set<string>();
   const out: PositionSignal[] = [];
 
   for (const s of longs) {
     used.add(s.ticker.symbol);
-    out.push(
-      toSignal(
-        "long",
-        horizon,
-        s.ticker,
-        s.tech,
-        s.score,
-        s.reasons,
-        [],
-      ),
-    );
+    out.push(toSignal("long", horizon, s.ticker, s.tech, s.score, s.reasons, []));
   }
   for (const s of shorts) {
     if (used.has(s.ticker.symbol)) continue;
-    out.push(
-      toSignal(
-        "short",
-        horizon,
-        s.ticker,
-        s.tech,
-        s.score,
-        s.reasons,
-        [],
-      ),
-    );
+    out.push(toSignal("short", horizon, s.ticker, s.tech, s.score, s.reasons, []));
   }
   return out;
 }
