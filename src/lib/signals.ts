@@ -382,6 +382,11 @@ function toSignal(
   };
 }
 
+function bySetupQuality(a: PositionSignal, b: PositionSignal) {
+  if (b.confidence !== a.confidence) return b.confidence - a.confidence;
+  return Math.abs(b.score) - Math.abs(a.score);
+}
+
 type Scored = {
   ticker: TickerSnapshot;
   tech: Technicals;
@@ -482,8 +487,8 @@ export async function generateSignals(force = false): Promise<SignalResponse> {
       coinsScanned: universe.length,
       newsCount: news.length,
     },
-    longs: allPicks.filter((p) => p.side === "long"),
-    shorts: allPicks.filter((p) => p.side === "short"),
+    longs: allPicks.filter((p) => p.side === "long").sort(bySetupQuality),
+    shorts: allPicks.filter((p) => p.side === "short").sort(bySetupQuality),
     news,
     warnings,
   };

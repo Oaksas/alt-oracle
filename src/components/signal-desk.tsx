@@ -13,8 +13,11 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 type HorizonFilter = "all" | Horizon;
 
 function filterHorizon(rows: PositionSignal[], filter: HorizonFilter) {
-  if (filter === "all") return rows;
-  return rows.filter((r) => r.horizon === filter);
+  const list = filter === "all" ? rows : rows.filter((r) => r.horizon === filter);
+  return [...list].sort((a, b) => {
+    if (b.confidence !== a.confidence) return b.confidence - a.confidence;
+    return Math.abs(b.score) - Math.abs(a.score);
+  });
 }
 
 export function SignalDesk() {
