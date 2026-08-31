@@ -117,6 +117,7 @@ export async function fetchFuturesUniverse(): Promise<TickerSnapshot[]> {
   for (const raw of tickers) {
     if (!perps.has(raw.symbol)) continue;
     if (!raw.symbol.endsWith("USDT")) continue;
+    if (!/^[A-Z0-9]+USDT$/.test(raw.symbol)) continue;
     const base = raw.symbol.slice(0, -4);
     if (STABLE_BASES.has(base) || isLeveragedToken(base)) continue;
     const lastPrice = Number(raw.lastPrice);
