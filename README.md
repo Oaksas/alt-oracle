@@ -22,6 +22,8 @@ Open [http://127.0.0.1:43123](http://127.0.0.1:43123).
 
 The UI refreshes about every 90 seconds. Use **Refresh** to force a new scan.
 
+**Analyze a pair** at the top of the desk: type `PEPE`, `WIF/USDT`, or `1000SHIB` to pull the same forecast (side, reasons, enter/exit/stop, Binance futures chart) for a coin that is not in the auto book.
+
 ## What each card shows
 
 - Side: long or short

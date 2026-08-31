@@ -4,6 +4,7 @@ import {
   STABLE_BASES,
   categoryFor,
   isLeveragedToken,
+  stripContractMultiplier,
 } from "./universe";
 
 const FUTURES_BASES = [
@@ -190,4 +191,36 @@ export async function mapPool<T, R>(
 
 export function findTicker(tickers: TickerSnapshot[], base: string) {
   return tickers.find((t) => t.base === base) ?? null;
+}
+
+export function normalizePairQuery(raw: string) {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+export function resolveFuturesPair(tickers: TickerSnapshot[], query: string) {
+  const q = normalizePairQuery(query);
+  if (!q) return null;
+  const symbol = q.endsWith("USDT") ? q : `${q}USDT`;
+  const base = symbol.slice(0, -4);
+
+  const exact = tickers.find((t) => t.symbol === symbol);
+  if (exact) return exact;
+
+  const byBase = tickers.find((t) => t.base === base);
+  if (byBase) return byBase;
+
+  const byUnderlying = tickers
+    .filter((t) => stripContractMultiplier(t.base) === base)
+    .sort((a, b) => b.quoteVolume - a.quoteVolume);
+  if (byUnderlying[0]) return byUnderlying[0];
+
+  if (base.length < 3) return null;
+  const fuzzy = tickers
+    .filter(
+      (t) =>
+        t.base.includes(base) ||
+        stripContractMultiplier(t.base).includes(base),
+    )
+    .sort((a, b) => b.quoteVolume - a.quoteVolume);
+  return fuzzy[0] ?? null;
 }

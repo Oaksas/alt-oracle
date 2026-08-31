@@ -1,5 +1,6 @@
 "use client";
 
+import { PairLookup } from "@/components/pair-lookup";
 import { PositionCard } from "@/components/position-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -129,6 +130,8 @@ export function SignalDesk() {
         keyword news. Isolated margin and modest leverage — memecoins liquidate
         high leverage in a single wick.
       </div>
+
+      <PairLookup />
 
       <div className="grid gap-3 sm:grid-cols-3">
         <MarketStat

@@ -90,3 +90,11 @@ export type SignalResponse = {
   news: NewsItem[];
   warnings: string[];
 };
+
+export type PairAnalysis = {
+  query: string;
+  resolvedSymbol: string;
+  note: string | null;
+  generatedAt: string;
+  setups: PositionSignal[];
+};

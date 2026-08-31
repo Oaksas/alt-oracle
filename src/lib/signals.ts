@@ -4,12 +4,14 @@ import {
   fetchKlines,
   findTicker,
   mapPool,
+  resolveFuturesPair,
   selectUniverse,
   type Kline,
 } from "./binance";
 import { newsForTicker, newsScore, scrapeNews } from "./news";
 import type {
   Horizon,
+  PairAnalysis,
   PositionSignal,
   Side,
   SignalResponse,
@@ -17,7 +19,7 @@ import type {
   TickerSnapshot,
   TradeLevels,
 } from "./types";
-import { binanceFuturesUrl } from "./universe";
+import { binanceFuturesUrl, stripContractMultiplier } from "./universe";
 
 type CacheEntry = { expires: number; value: SignalResponse };
 let cache: CacheEntry | null = null;
@@ -495,4 +497,80 @@ export async function generateSignals(force = false): Promise<SignalResponse> {
 
   cache = { expires: Date.now() + CACHE_MS, value };
   return value;
+}
+
+export class PairLookupError extends Error {
+  status: number;
+  constructor(message: string, status = 404) {
+    super(message);
+    this.name = "PairLookupError";
+    this.status = status;
+  }
+}
+
+export async function analyzePair(query: string): Promise<PairAnalysis> {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    throw new PairLookupError("Enter a Binance USDT-M perpetual such as PEPE, WIF/USDT, or 1000PEPEUSDT.", 400);
+  }
+
+  const all = await fetchFuturesUniverse();
+  const ticker = resolveFuturesPair(all, trimmed);
+  if (!ticker) {
+    throw new PairLookupError(
+      `No Binance USDT-M perpetual matched “${trimmed}”. Try the futures symbol (PEPE, DOGEUSDT, 1000SHIB). Spot-only coins are not listed.`,
+      404,
+    );
+  }
+
+  const btc = findTicker(all, "BTC");
+  const btcChange = btc?.priceChangePercent ?? null;
+  const newsBases = [...new Set([ticker.base, stripContractMultiplier(ticker.base)])];
+
+  const [hourly, daily, news] = await Promise.all([
+    fetchKlines(ticker.symbol, "1h", 80),
+    fetchKlines(ticker.symbol, "1d", 45),
+    scrapeNews(newsBases),
+  ]);
+
+  if (hourly.length < 30) {
+    throw new PairLookupError(
+      `${ticker.symbol} did not return enough futures candles to analyze.`,
+      502,
+    );
+  }
+
+  const tech = buildTechnicals(hourly, daily, ticker);
+  const nScore = newsScore(news, ticker.base);
+  const related = [
+    ...newsForTicker(news, ticker.base),
+    ...newsForTicker(news, stripContractMultiplier(ticker.base)),
+  ].filter(
+    (item, i, arr) => arr.findIndex((n) => n.title === item.title && n.url === item.url) === i,
+  );
+  const short = scoreHorizon("short", ticker, tech, nScore, btcChange);
+  const swing = scoreHorizon("swing", ticker, tech, nScore, btcChange);
+  const shortSide: Side = short.score >= 0 ? "long" : "short";
+  const swingSide: Side = swing.score >= 0 ? "long" : "short";
+
+  const expectedSymbol = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const expected =
+    expectedSymbol.endsWith("USDT") ? expectedSymbol : `${expectedSymbol}USDT`;
+  const note =
+    ticker.symbol !== expected
+      ? `Matched the listed USDT-M perpetual ${ticker.symbol} (the leverage contract for this coin).`
+      : null;
+
+  const setups = [
+    toSignal(shortSide, "short", ticker, tech, short.score, short.reasons, related),
+    toSignal(swingSide, "swing", ticker, tech, swing.score, swing.reasons, related),
+  ].sort(bySetupQuality);
+
+  return {
+    query: trimmed,
+    resolvedSymbol: ticker.symbol,
+    note,
+    generatedAt: new Date().toISOString(),
+    setups,
+  };
 }
