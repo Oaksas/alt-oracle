@@ -23,6 +23,8 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
   const isLong = signal.side === "long";
   const horizonLabel =
     signal.horizon === "short" ? "Short-term (hours–days)" : "Up to 1 month";
+  const tech = signal.technicals;
+  const levels = signal.levels;
 
   return (
     <Card className="border-border/70 bg-card/80 shadow-none">
@@ -58,50 +60,54 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
             </p>
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
-          <Stat label="1h RSI" value={fmt(signal.technicals.rsi1h)} />
-          <Stat label="1d RSI" value={fmt(signal.technicals.rsi1d)} />
-          <Stat
-            label="EMA 9/21"
-            value={signal.technicals.emaCross1h === "none" ? "flat" : signal.technicals.emaCross1h}
-          />
-          <Stat
-            label="7d"
-            value={
-              signal.technicals.change7d == null
-                ? "—"
-                : `${signal.technicals.change7d >= 0 ? "+" : ""}${signal.technicals.change7d.toFixed(1)}%`
-            }
-          />
-          <Stat
-            label="Funding"
-            value={
-              signal.technicals.fundingPct == null
-                ? "—"
-                : `${signal.technicals.fundingPct >= 0 ? "+" : ""}${signal.technicals.fundingPct.toFixed(4)}%`
-            }
-          />
-        </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <Level
-            label="Enter"
-            price={formatPrice(signal.levels.entry)}
-            hint={signal.side === "long" ? "Buy / long" : "Sell / short"}
-            tone="entry"
-          />
-          <Level
-            label="Exit"
-            price={formatPrice(signal.levels.exit)}
-            hint={`Take profit · ${rrLabel(signal)}`}
-            tone="exit"
-          />
-          <Level
-            label="Stop"
-            price={formatPrice(signal.levels.stop)}
-            hint="Exit if wrong"
-            tone="stop"
-          />
-        </div>
+        {tech && (
+          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+            <Stat label="1h RSI" value={fmt(tech.rsi1h)} />
+            <Stat label="1d RSI" value={fmt(tech.rsi1d)} />
+            <Stat
+              label="EMA 9/21"
+              value={tech.emaCross1h === "none" ? "flat" : tech.emaCross1h}
+            />
+            <Stat
+              label="7d"
+              value={
+                tech.change7d == null
+                  ? "—"
+                  : `${tech.change7d >= 0 ? "+" : ""}${tech.change7d.toFixed(1)}%`
+              }
+            />
+            <Stat
+              label="Funding"
+              value={
+                tech.fundingPct == null
+                  ? "—"
+                  : `${tech.fundingPct >= 0 ? "+" : ""}${tech.fundingPct.toFixed(4)}%`
+              }
+            />
+          </div>
+        )}
+        {levels && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <Level
+              label="Enter"
+              price={formatPrice(levels.entry)}
+              hint={signal.side === "long" ? "Buy / long" : "Sell / short"}
+              tone="entry"
+            />
+            <Level
+              label="Exit"
+              price={formatPrice(levels.exit)}
+              hint={`Take profit · ${rrLabel(signal)}`}
+              tone="exit"
+            />
+            <Level
+              label="Stop"
+              price={formatPrice(levels.stop)}
+              hint="Exit if wrong"
+              tone="stop"
+            />
+          </div>
+        )}
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div>
@@ -188,10 +194,11 @@ function Level({
 }
 
 function rrLabel(signal: PositionSignal) {
-  const { entry, exit } = signal.levels;
-  const pct = ((exit - entry) / entry) * 100;
+  const levels = signal.levels;
+  if (!levels?.entry) return "—";
+  const pct = ((levels.exit - levels.entry) / levels.entry) * 100;
   const move = signal.side === "long" ? pct : -pct;
-  return `${move >= 0 ? "+" : ""}${move.toFixed(1)}% · ${signal.levels.riskReward.toFixed(1)}R`;
+  return `${move >= 0 ? "+" : ""}${move.toFixed(1)}% · ${levels.riskReward.toFixed(1)}R`;
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
