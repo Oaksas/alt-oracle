@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Altcoin signal bot",
   description:
-    "Personal desk for altcoin and memecoin longs and shorts, with live Binance prices, news, and 1-month swing setups.",
+    "Personal desk for altcoin and memecoin USDT-M perpetual longs and shorts on Binance Futures.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

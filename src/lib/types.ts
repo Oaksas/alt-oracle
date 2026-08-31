@@ -24,6 +24,7 @@ export type TickerSnapshot = {
   volume: number;
   quoteVolume: number;
   category: CoinCategory;
+  fundingRate: number | null;
 };
 
 export type Technicals = {
@@ -39,6 +40,8 @@ export type Technicals = {
   last6hChange: number | null;
   distanceFromHigh24h: number | null;
   distanceFromLow24h: number | null;
+  fundingRate: number | null;
+  fundingPct: number | null;
 };
 
 export type PositionSignal = {

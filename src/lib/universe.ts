@@ -221,17 +221,28 @@ export function isLeveragedToken(base: string) {
   return LEVERAGE_RE.test(base);
 }
 
-export function categoryFor(base: string): "memecoin" | "altcoin" {
-  return MEME_BASES.has(base) ? "memecoin" : "altcoin";
+export function stripContractMultiplier(base: string) {
+  return base.replace(/^(1000000|1000|1M|1B)/, "");
 }
 
-export function binanceTradeUrl(base: string, quote = "USDT") {
-  return `https://www.binance.com/en/trade/${base}_${quote}?type=spot`;
+export function categoryFor(base: string): "memecoin" | "altcoin" {
+  const stripped = stripContractMultiplier(base);
+  if (MEME_BASES.has(base) || MEME_BASES.has(stripped)) return "memecoin";
+  return "altcoin";
+}
+
+export function binanceFuturesUrl(symbol: string) {
+  return `https://www.binance.com/en/futures/${symbol}`;
 }
 
 export function aliasesFor(base: string): string[] {
-  const extra = TICKER_ALIASES[base] ?? [];
-  const ticker = base.toLowerCase();
-  const unique = new Set([ticker, ...extra.map((a) => a.toLowerCase())]);
+  const stripped = stripContractMultiplier(base);
+  const extra = [
+    ...(TICKER_ALIASES[base] ?? []),
+    ...(TICKER_ALIASES[stripped] ?? []),
+  ];
+  const unique = new Set(
+    [base, stripped, ...extra].map((a) => a.toLowerCase()).filter(Boolean),
+  );
   return [...unique];
 }

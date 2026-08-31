@@ -85,16 +85,16 @@ export function SignalDesk() {
       <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="max-w-2xl">
           <p className="text-xs font-medium uppercase tracking-[0.2em] text-emerald-400">
-            Personal desk · alts & memes
+            Personal desk · Binance USDT-M perps · alts & memes
           </p>
           <h1 className="font-heading mt-1 text-3xl tracking-tight sm:text-4xl">
             Altcoin signal bot
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            Live Binance prices, scraped headlines, and a rules-based forecast for
-            short-term longs/shorts plus swing positions capped at one month.
-            Bitcoin and Ether are used only as market context — the book is alts
-            and memecoins.
+            Only coins listed as Binance USDⓈ-M perpetual futures — no spot pairs.
+            Live mark, funding, scraped headlines, and a rules-based long/short
+            book for short-term and up to one month. Bitcoin and Ether perps are
+            context only.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -120,10 +120,11 @@ export function SignalDesk() {
       </header>
 
       <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-100/90">
-        Algorithmic desk, not a broker and not financial advice. These are
-        ranked setups from RSI, EMAs, volume, 7d/30d trend, and keyword news
-        sentiment. Memecoins can wipe a position in a single wick. Size as if
-        you can lose the whole clip.
+        Algorithmic desk, not a broker and not financial advice. Every link opens
+        the Binance USDT-M perpetual chart so you can trade with leverage. These
+        are ranked setups from RSI, EMAs, volume, funding, 7d/30d trend, and
+        keyword news. Isolated margin and modest leverage — memecoins liquidate
+        high leverage in a single wick.
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">

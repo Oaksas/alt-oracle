@@ -6,17 +6,21 @@ import {
   isLeveragedToken,
 } from "./universe";
 
-const BINANCE_BASES = [
-  "https://data-api.binance.vision",
-  "https://api.binance.com",
+const FUTURES_BASES = [
+  "https://www.binance.com",
+  "https://fapi.binance.com",
 ];
 
-async function binanceGet<T>(path: string): Promise<T> {
+async function futuresGet<T>(path: string): Promise<T> {
   let lastError: Error | null = null;
-  for (const base of BINANCE_BASES) {
+  for (const base of FUTURES_BASES) {
     try {
       const res = await fetch(`${base}${path}`, {
-        headers: { "User-Agent": "altcoin-signal-desk/1.0" },
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (compatible; altcoin-signal-desk/1.0; +https://binance.com)",
+          Accept: "application/json",
+        },
         cache: "no-store",
       });
       if (!res.ok) {
@@ -28,7 +32,7 @@ async function binanceGet<T>(path: string): Promise<T> {
       lastError = err instanceof Error ? err : new Error(String(err));
     }
   }
-  throw lastError ?? new Error(`Binance request failed: ${path}`);
+  throw lastError ?? new Error(`Binance Futures request failed: ${path}`);
 }
 
 export type RawTicker = {
@@ -50,17 +54,31 @@ export type Kline = {
   volume: number;
 };
 
-export async function fetchTickers(): Promise<RawTicker[]> {
-  return binanceGet<RawTicker[]>("/api/v3/ticker/24hr");
-}
+type ExchangeInfo = {
+  symbols: {
+    symbol: string;
+    pair: string;
+    contractType: string;
+    status: string;
+    baseAsset: string;
+    quoteAsset: string;
+    marginAsset: string;
+  }[];
+};
+
+type Premium = {
+  symbol: string;
+  lastFundingRate: string;
+  markPrice: string;
+};
 
 export async function fetchKlines(
   symbol: string,
   interval: "1h" | "1d",
   limit: number,
 ): Promise<Kline[]> {
-  const raw = await binanceGet<(string | number)[][]>(
-    `/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
+  const raw = await futuresGet<(string | number)[][]>(
+    `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
   );
   return raw.map((row) => ({
     openTime: Number(row[0]),
@@ -72,26 +90,55 @@ export async function fetchKlines(
   }));
 }
 
-export function parseUsdtTicker(raw: RawTicker): TickerSnapshot | null {
-  if (!raw.symbol.endsWith("USDT")) return null;
-  const base = raw.symbol.slice(0, -4);
-  if (STABLE_BASES.has(base) || isLeveragedToken(base)) return null;
-  const lastPrice = Number(raw.lastPrice);
-  const quoteVolume = Number(raw.quoteVolume);
-  if (!Number.isFinite(lastPrice) || lastPrice <= 0) return null;
-  if (!Number.isFinite(quoteVolume)) return null;
-  return {
-    symbol: raw.symbol,
-    base,
-    quote: "USDT",
-    lastPrice,
-    priceChangePercent: Number(raw.priceChangePercent),
-    highPrice: Number(raw.highPrice),
-    lowPrice: Number(raw.lowPrice),
-    volume: Number(raw.volume),
-    quoteVolume,
-    category: categoryFor(base),
-  };
+export async function fetchFuturesUniverse(): Promise<TickerSnapshot[]> {
+  const [info, tickers, premium] = await Promise.all([
+    futuresGet<ExchangeInfo>("/fapi/v1/exchangeInfo"),
+    futuresGet<RawTicker[]>("/fapi/v1/ticker/24hr"),
+    futuresGet<Premium[]>("/fapi/v1/premiumIndex"),
+  ]);
+
+  const perps = new Set(
+    info.symbols
+      .filter(
+        (s) =>
+          s.contractType === "PERPETUAL" &&
+          s.status === "TRADING" &&
+          s.quoteAsset === "USDT" &&
+          s.marginAsset === "USDT",
+      )
+      .map((s) => s.symbol),
+  );
+
+  const funding = new Map(
+    premium.map((p) => [p.symbol, Number(p.lastFundingRate)] as const),
+  );
+
+  const snapshots: TickerSnapshot[] = [];
+  for (const raw of tickers) {
+    if (!perps.has(raw.symbol)) continue;
+    if (!raw.symbol.endsWith("USDT")) continue;
+    const base = raw.symbol.slice(0, -4);
+    if (STABLE_BASES.has(base) || isLeveragedToken(base)) continue;
+    const lastPrice = Number(raw.lastPrice);
+    const quoteVolume = Number(raw.quoteVolume);
+    if (!Number.isFinite(lastPrice) || lastPrice <= 0) continue;
+    if (!Number.isFinite(quoteVolume)) continue;
+    const rate = funding.get(raw.symbol);
+    snapshots.push({
+      symbol: raw.symbol,
+      base,
+      quote: "USDT",
+      lastPrice,
+      priceChangePercent: Number(raw.priceChangePercent),
+      highPrice: Number(raw.highPrice),
+      lowPrice: Number(raw.lowPrice),
+      volume: Number(raw.volume),
+      quoteVolume,
+      category: categoryFor(base),
+      fundingRate: Number.isFinite(rate) ? (rate as number) : null,
+    });
+  }
+  return snapshots;
 }
 
 export function selectUniverse(tickers: TickerSnapshot[], size = 42) {

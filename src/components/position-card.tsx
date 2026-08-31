@@ -35,12 +35,13 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
                 {isLong ? "LONG" : "SHORT"}
               </Badge>
               <Badge variant="secondary">{horizonLabel}</Badge>
+              <Badge variant="outline">USDT-M perp</Badge>
               <Badge variant="outline" className="capitalize">
                 {signal.category}
               </Badge>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Last {formatPrice(signal.lastPrice)} USDT · 24h{" "}
+              USDT-M perp · last {formatPrice(signal.lastPrice)} · 24h{" "}
               <span className={signal.change24h >= 0 ? "text-emerald-400" : "text-red-400"}>
                 {signal.change24h >= 0 ? "+" : ""}
                 {signal.change24h.toFixed(2)}%
@@ -57,7 +58,7 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
             </p>
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
           <Stat label="1h RSI" value={fmt(signal.technicals.rsi1h)} />
           <Stat label="1d RSI" value={fmt(signal.technicals.rsi1d)} />
           <Stat
@@ -70,6 +71,14 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
               signal.technicals.change7d == null
                 ? "—"
                 : `${signal.technicals.change7d >= 0 ? "+" : ""}${signal.technicals.change7d.toFixed(1)}%`
+            }
+          />
+          <Stat
+            label="Funding"
+            value={
+              signal.technicals.fundingPct == null
+                ? "—"
+                : `${signal.technicals.fundingPct >= 0 ? "+" : ""}${signal.technicals.fundingPct.toFixed(4)}%`
             }
           />
         </div>
@@ -122,7 +131,7 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
           className={cn(buttonVariants(), "w-full sm:w-fit")}
         >
           <CandlestickChart />
-          Open {signal.pair} on Binance
+          Open {signal.symbol} perpetual on Binance
           <ExternalLink />
         </a>
       </CardContent>

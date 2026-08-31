@@ -1,10 +1,9 @@
 import { ema, emaCross, pctChange, rsi, sma } from "./indicators";
 import {
+  fetchFuturesUniverse,
   fetchKlines,
-  fetchTickers,
   findTicker,
   mapPool,
-  parseUsdtTicker,
   selectUniverse,
   type Kline,
 } from "./binance";
@@ -17,7 +16,7 @@ import type {
   Technicals,
   TickerSnapshot,
 } from "./types";
-import { binanceTradeUrl } from "./universe";
+import { binanceFuturesUrl } from "./universe";
 
 type CacheEntry = { expires: number; value: SignalResponse };
 let cache: CacheEntry | null = null;
@@ -67,6 +66,8 @@ function buildTechnicals(hourly: Kline[], daily: Kline[], ticker: TickerSnapshot
     last6hChange: last6,
     distanceFromHigh24h: range > 0 ? ((ticker.highPrice - ticker.lastPrice) / range) * 100 : null,
     distanceFromLow24h: range > 0 ? ((ticker.lastPrice - ticker.lowPrice) / range) * 100 : null,
+    fundingRate: ticker.fundingRate,
+    fundingPct: ticker.fundingRate == null ? null : ticker.fundingRate * 100,
   };
 }
 
@@ -80,11 +81,29 @@ function scoreHorizon(
   let score = 0;
   const reasons: string[] = [];
   const price = formatPrice(ticker.lastPrice);
-  const pair = `${ticker.base}/USDT`;
 
   reasons.push(
-    `${pair} last traded at ${price} USDT, ${ticker.priceChangePercent >= 0 ? "up" : "down"} ${Math.abs(ticker.priceChangePercent).toFixed(2)}% over 24h on ${formatUsd(ticker.quoteVolume)} of USDT volume.`,
+    `${ticker.symbol} USDT-M perpetual last traded at ${price} USDT, ${ticker.priceChangePercent >= 0 ? "up" : "down"} ${Math.abs(ticker.priceChangePercent).toFixed(2)}% over 24h on ${formatUsd(ticker.quoteVolume)} of futures USDT volume. This book only lists Binance USDⓈ-M perps — no spot pairs.`,
   );
+
+  if (tech.fundingPct != null) {
+    const f = tech.fundingPct;
+    if (f >= 0.03) {
+      score -= horizon === "short" ? 12 : 8;
+      reasons.push(
+        `Last funding is ${f.toFixed(4)}% (longs pay shorts). Crowded leverage longs are the fuel for a squeeze-down; prefer shorts or wait for funding to cool before longing.`,
+      );
+    } else if (f <= -0.01) {
+      score += horizon === "short" ? 12 : 8;
+      reasons.push(
+        `Last funding is ${f.toFixed(4)}% (shorts pay longs). Crowded shorts on a perp often squeeze up; that supports a leveraged long if the tape agrees.`,
+      );
+    } else {
+      reasons.push(
+        `Last funding is ${f.toFixed(4)}%. Not an extreme crowding print, so size from the chart rather than from funding.`,
+      );
+    }
+  }
 
   if (horizon === "short") {
     if (tech.rsi1h != null) {
@@ -209,12 +228,12 @@ function scoreHorizon(
 
   if (ticker.category === "memecoin") {
     reasons.push(
-      `${ticker.base} is treated as a memecoin: expect gap risk, 10–30% wicks, and news that dies in hours. Use tight invalidation on shorts and never full-size a 1-month meme bag.`,
+      `${ticker.base} is treated as a memecoin perpetual: 10–30% wicks liquidate high leverage. Keep leverage modest, use isolated margin, and never full-size a 1-month meme perp.`,
     );
     if (horizon === "swing") score *= 0.72;
   } else {
     reasons.push(
-      `${ticker.base} is a liquid alt. Still not BTC/ETH — correlation spikes on risk-off, so a 1-month long needs a BTC range or uptrend to stay healthy.`,
+      `${ticker.base} is a liquid alt USDT-M perp. Correlation still spikes on BTC risk-off, and funding can flip against a held 1-month long — trail or reduce if BTC breaks down.`,
     );
   }
 
@@ -254,7 +273,7 @@ function toSignal(
     technicals: tech,
     reasons,
     relatedNews: news,
-    binanceUrl: binanceTradeUrl(ticker.base, ticker.quote),
+    binanceUrl: binanceFuturesUrl(ticker.symbol),
   };
 }
 
@@ -308,8 +327,7 @@ export async function generateSignals(force = false): Promise<SignalResponse> {
   if (!force && cache && cache.expires > Date.now()) return cache.value;
 
   const warnings: string[] = [];
-  const raw = await fetchTickers();
-  const all = raw.map(parseUsdtTicker).filter((t): t is TickerSnapshot => t != null);
+  const all = await fetchFuturesUniverse();
   const btc = findTicker(all, "BTC");
   const eth = findTicker(all, "ETH");
   const universe = selectUniverse(all, 42);
