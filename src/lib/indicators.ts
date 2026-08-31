@@ -52,3 +52,32 @@ export function emaCross(
   if (gap < -0.0015) return "bearish";
   return "none";
 }
+
+export function atr(
+  candles: { high: number; low: number; close: number }[],
+  period = 14,
+): number | null {
+  if (candles.length <= period) return null;
+  const trs: number[] = [];
+  for (let i = 1; i < candles.length; i++) {
+    const prev = candles[i - 1].close;
+    const { high, low } = candles[i];
+    trs.push(Math.max(high - low, Math.abs(high - prev), Math.abs(low - prev)));
+  }
+  let value = trs.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (let i = period; i < trs.length; i++) {
+    value = (value * (period - 1) + trs[i]) / period;
+  }
+  return value;
+}
+
+export function roundPrice(price: number): number {
+  if (!Number.isFinite(price) || price <= 0) return price;
+  if (price >= 1000) return Math.round(price * 100) / 100;
+  if (price >= 100) return Math.round(price * 1000) / 1000;
+  if (price >= 1) return Math.round(price * 10_000) / 10_000;
+  if (price >= 0.1) return Math.round(price * 100_000) / 100_000;
+  if (price >= 0.01) return Number(price.toFixed(6));
+  if (price >= 0.0001) return Number(price.toFixed(8));
+  return Number(price.toPrecision(5));
+}

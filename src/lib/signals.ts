@@ -1,4 +1,4 @@
-import { ema, emaCross, pctChange, rsi, sma } from "./indicators";
+import { atr, ema, emaCross, pctChange, roundPrice, rsi, sma } from "./indicators";
 import {
   fetchFuturesUniverse,
   fetchKlines,
@@ -15,6 +15,7 @@ import type {
   SignalResponse,
   Technicals,
   TickerSnapshot,
+  TradeLevels,
 } from "./types";
 import { binanceFuturesUrl } from "./universe";
 
@@ -53,6 +54,14 @@ function buildTechnicals(hourly: Kline[], daily: Kline[], ticker: TickerSnapshot
   const lastVol = hourly.at(-1)?.volume ?? null;
   const range = ticker.highPrice - ticker.lowPrice;
 
+  const last24 = hourly.slice(-24);
+  const swingHigh24h = last24.length
+    ? Math.max(...last24.map((k) => k.high))
+    : ticker.highPrice;
+  const swingLow24h = last24.length
+    ? Math.min(...last24.map((k) => k.low))
+    : ticker.lowPrice;
+
   return {
     rsi1h: rsi(hCloses, 14),
     rsi1d: rsi(dCloses, 14),
@@ -68,6 +77,9 @@ function buildTechnicals(hourly: Kline[], daily: Kline[], ticker: TickerSnapshot
     distanceFromLow24h: range > 0 ? ((ticker.lastPrice - ticker.lowPrice) / range) * 100 : null,
     fundingRate: ticker.fundingRate,
     fundingPct: ticker.fundingRate == null ? null : ticker.fundingRate * 100,
+    atr1h: atr(hourly, 14),
+    swingHigh24h,
+    swingLow24h,
   };
 }
 
@@ -240,6 +252,92 @@ function scoreHorizon(
   return { score, reasons };
 }
 
+function planLevels(
+  side: Side,
+  horizon: Horizon,
+  ticker: TickerSnapshot,
+  tech: Technicals,
+): TradeLevels {
+  const last = ticker.lastPrice;
+  const meme = ticker.category === "memecoin";
+  const atr1h = tech.atr1h && tech.atr1h > 0 ? tech.atr1h : last * (meme ? 0.035 : 0.018);
+  const stopAtr = horizon === "short" ? (meme ? 1.35 : 1.15) : meme ? 2.3 : 1.9;
+  const tpAtr = horizon === "short" ? (meme ? 2.4 : 2.15) : meme ? 4.4 : 3.6;
+  const pull = 0.28 * atr1h;
+  const ema9 = tech.ema9_1h;
+
+  let entry = last;
+  let entryNote: string;
+  if (side === "long") {
+    const pullback = ema9 != null && ema9 < last ? Math.max(ema9, last - pull) : last - pull * 0.45;
+    entry = Math.min(last, pullback);
+    entryNote =
+      entry < last * 0.999
+        ? `Limit long on a dip toward ${formatPrice(entry)} (1h EMA / 0.3 ATR). Do not chase above last.`
+        : `Market long near last ${formatPrice(last)} if the bid is holding.`;
+  } else {
+    const bounce = ema9 != null && ema9 > last ? Math.min(ema9, last + pull) : last + pull * 0.45;
+    entry = Math.max(last, bounce);
+    entryNote =
+      entry > last * 1.001
+        ? `Limit short on a bounce toward ${formatPrice(entry)} (1h EMA / 0.3 ATR). Do not chase the dump.`
+        : `Market short near last ${formatPrice(last)} if the offer is holding.`;
+  }
+
+  let stop: number;
+  let exit: number;
+  if (side === "long") {
+    const structure = tech.swingLow24h != null ? tech.swingLow24h - 0.15 * atr1h : entry - stopAtr * atr1h;
+    stop = Math.min(entry - stopAtr * atr1h, structure);
+    exit = entry + tpAtr * atr1h;
+    if (tech.swingHigh24h != null && tech.swingHigh24h > entry) {
+      exit = Math.max(exit, tech.swingHigh24h);
+    }
+  } else {
+    const structure = tech.swingHigh24h != null ? tech.swingHigh24h + 0.15 * atr1h : entry + stopAtr * atr1h;
+    stop = Math.max(entry + stopAtr * atr1h, structure);
+    exit = entry - tpAtr * atr1h;
+    if (tech.swingLow24h != null && tech.swingLow24h < entry) {
+      exit = Math.min(exit, tech.swingLow24h);
+    }
+  }
+
+  const risk = Math.abs(entry - stop);
+  const reward = Math.abs(exit - entry);
+  let rr = risk > 0 ? reward / risk : 0;
+  if (rr < 1.6 && risk > 0) {
+    const needed = 1.7 * risk;
+    exit = side === "long" ? entry + needed : entry - needed;
+    rr = 1.7;
+  }
+
+  if (side === "long") {
+    stop = Math.min(stop, entry * 0.999);
+    exit = Math.max(exit, entry * 1.004);
+  } else {
+    stop = Math.max(stop, entry * 1.001);
+    exit = Math.min(exit, entry * 0.996);
+  }
+
+  if (exit <= 0) {
+    exit = side === "long" ? entry * 1.04 : entry * 0.96;
+  }
+
+  const exitPct = ((exit - entry) / entry) * 100 * (side === "long" ? 1 : -1);
+  const stopPct = ((stop - entry) / entry) * 100 * (side === "long" ? -1 : 1);
+  const horizonLabel = horizon === "short" ? "hours to a few days" : "up to ~1 month";
+  const exitNote = `Take profit at ${formatPrice(exit)} (~${exitPct.toFixed(1)}% from entry). Hard stop at ${formatPrice(stop)} (~${stopPct.toFixed(1)}% risk). Horizon: ${horizonLabel}. Isolated margin.`;
+
+  return {
+    entry: roundPrice(entry),
+    exit: roundPrice(exit),
+    stop: roundPrice(stop),
+    riskReward: Number(rr.toFixed(2)),
+    entryNote,
+    exitNote,
+  };
+}
+
 function formatUsd(n: number) {
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
@@ -256,6 +354,12 @@ function toSignal(
   reasons: string[],
   news: ReturnType<typeof newsForTicker>,
 ): PositionSignal {
+  const levels = planLevels(side, horizon, ticker, tech);
+  const pricedReasons = [
+    ...reasons,
+    `Enter ${side.toUpperCase()} at ${formatPrice(levels.entry)} USDT. ${levels.entryNote}`,
+    `Exit (take profit) at ${formatPrice(levels.exit)} USDT. Stop / invalidation at ${formatPrice(levels.stop)} USDT. Reward/risk ≈ ${levels.riskReward.toFixed(1)}R. ${levels.exitNote}`,
+  ];
   return {
     id: `${ticker.symbol}-${horizon}-${side}`,
     side,
@@ -271,7 +375,8 @@ function toSignal(
     score,
     confidence: Math.round(clamp(52 + Math.abs(score) * 0.95, 55, 93)),
     technicals: tech,
-    reasons,
+    levels,
+    reasons: pricedReasons,
     relatedNews: news,
     binanceUrl: binanceFuturesUrl(ticker.symbol),
   };

@@ -28,6 +28,7 @@ The UI refreshes about every 90 seconds. Use **Refresh** to force a new scan.
 - Horizon: short-term or up to 1 month
 - Contract: Binance USDⓈ-M perpetual (for example `1000PEPEUSDT`)
 - Last price, 24h change, futures volume, last funding
+- **Enter**, **exit (take profit)**, and **stop** prices from 1h ATR and recent swings
 - Setup quality
 - Full written reason (tape + funding + news + BTC regime)
 - Direct futures chart: `https://www.binance.com/en/futures/SYMBOL`

@@ -82,6 +82,26 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
             }
           />
         </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <Level
+            label="Enter"
+            price={formatPrice(signal.levels.entry)}
+            hint={signal.side === "long" ? "Buy / long" : "Sell / short"}
+            tone="entry"
+          />
+          <Level
+            label="Exit"
+            price={formatPrice(signal.levels.exit)}
+            hint={`Take profit · ${rrLabel(signal)}`}
+            tone="exit"
+          />
+          <Level
+            label="Stop"
+            price={formatPrice(signal.levels.stop)}
+            hint="Exit if wrong"
+            tone="stop"
+          />
+        </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div>
@@ -137,6 +157,41 @@ export function PositionCard({ signal }: { signal: PositionSignal }) {
       </CardContent>
     </Card>
   );
+}
+
+function Level({
+  label,
+  price,
+  hint,
+  tone,
+}: {
+  label: string;
+  price: string;
+  hint: string;
+  tone: "entry" | "exit" | "stop";
+}) {
+  const color =
+    tone === "exit"
+      ? "border-emerald-500/40 bg-emerald-500/10"
+      : tone === "stop"
+        ? "border-red-500/40 bg-red-500/10"
+        : "border-border/70 bg-muted/30";
+  return (
+    <div className={`rounded-lg border px-3 py-2.5 ${color}`}>
+      <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+        {label}
+      </p>
+      <p className="font-heading text-lg tabular-nums tracking-tight">{price}</p>
+      <p className="text-[11px] text-muted-foreground">{hint}</p>
+    </div>
+  );
+}
+
+function rrLabel(signal: PositionSignal) {
+  const { entry, exit } = signal.levels;
+  const pct = ((exit - entry) / entry) * 100;
+  const move = signal.side === "long" ? pct : -pct;
+  return `${move >= 0 ? "+" : ""}${move.toFixed(1)}% · ${signal.levels.riskReward.toFixed(1)}R`;
 }
 
 function Stat({ label, value }: { label: string; value: string }) {

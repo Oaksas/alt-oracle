@@ -42,6 +42,18 @@ export type Technicals = {
   distanceFromLow24h: number | null;
   fundingRate: number | null;
   fundingPct: number | null;
+  atr1h: number | null;
+  swingHigh24h: number | null;
+  swingLow24h: number | null;
+};
+
+export type TradeLevels = {
+  entry: number;
+  exit: number;
+  stop: number;
+  riskReward: number;
+  entryNote: string;
+  exitNote: string;
 };
 
 export type PositionSignal = {
@@ -59,6 +71,7 @@ export type PositionSignal = {
   score: number;
   confidence: number;
   technicals: Technicals;
+  levels: TradeLevels;
   reasons: string[];
   relatedNews: NewsItem[];
   binanceUrl: string;
