@@ -145,6 +145,7 @@ export async function runBacktest(symbolCount = 30): Promise<BacktestResponse> {
             deriv: null,
             regime,
             newsPoints: 0,
+            rsRank: null,
             minQuoteVolume: MIN_QUOTE_VOLUME,
             now: null,
             explain: false,
@@ -216,7 +217,7 @@ export async function runBacktest(symbolCount = 30): Promise<BacktestResponse> {
     thresholds: THRESHOLDS,
     symbols: data.map((d) => d.sym),
     tuning: TUNING,
-    costsNote: "0.14% round-trip (taker fee + slippage) deducted from every trade. Stop assumed before target when both print in one candle. Funding payments not included.",
+    costsNote: "Universe is today's most liquid pairs, which flatters recent winners. 0.14% round-trip (taker fee + slippage) deducted from every trade. Stop assumed before target when both print in one candle. Funding payments not included.",
     horizons: out,
   };
 }

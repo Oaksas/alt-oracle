@@ -34,6 +34,8 @@ export type EvalContext = {
   deriv: Derivatives | null;
   regime: Regime;
   newsPoints: number;
+  /** 0 = weakest, 1 = strongest 7-day return among liquid alts at signal time. */
+  rsRank: number | null;
   minQuoteVolume: number;
   now: number | null;
   explain: boolean;
@@ -185,7 +187,6 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
   const plan = planSetup(ctx, m);
   if (!plan) return null;
   const { setup } = plan;
-  const risk = Math.abs(setup.entry - setup.stop);
 
   // Trend alignment
   const tHigh = tfTrend(h, side);
@@ -316,6 +317,11 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
   if (!TUNING.allow[key as keyof typeof TUNING.allow]) failed.push(`${side} ${plan.type} setups are disabled by the backtest results`);
   if (side === "short" && TUNING.shortNeedsRiskOff && ctx.regime.label !== "risk-off") failed.push("Shorts only when the market regime is risk-off");
   if (side === "long" && TUNING.longBlockedInRiskOff && ctx.regime.label === "risk-off") failed.push("No longs while the market regime is risk-off");
+  if (ctx.rsRank != null) {
+    if (side === "short" && ctx.rsRank > TUNING.rsShortMax) failed.push(`Not among the weakest alts this week (relative strength ${(ctx.rsRank * 100).toFixed(0)}th percentile)`);
+    if (side === "long" && ctx.rsRank < TUNING.rsLongMin) failed.push(`Lagging the market this week (relative strength ${(ctx.rsRank * 100).toFixed(0)}th percentile)`);
+    if (side === "long" && ctx.rsRank > TUNING.rsLongMax) failed.push(`Already a top performer this week (relative strength ${(ctx.rsRank * 100).toFixed(0)}th percentile) — multi-day winners have mean-reverted`);
+  }
   if (m.adx < TUNING.minAdx) failed.push(`${midTf} ADX ${m.adx.toFixed(0)} is too weak for a trend trade`);
 
   const status = liveStatus(side, setup, ctx.livePrice);

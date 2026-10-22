@@ -1,8 +1,8 @@
 import type { FactorKey, Horizon, Interval } from "./types";
 
-export const STRATEGY_VERSION = "2.0";
+export const STRATEGY_VERSION = "2.1";
 
-export const THRESHOLDS = { high: 75, watch: 62 };
+export const THRESHOLDS = { high: 78, watch: 68 };
 
 export const MIN_QUOTE_VOLUME = 15_000_000;
 
@@ -81,9 +81,13 @@ export const TUNING = {
   stopMaxAtr: 2.8,
   tp1R: 2,
   tp2R: 3.5,
-  allow: { longBreakout: true, longPullback: true, shortBreakout: true, shortPullback: true, extended: true },
+  // Short breakdowns lost in every backtest variant (alts squeeze after breaking down); shorts are taken on bounces only.
+  allow: { longBreakout: true, longPullback: true, shortBreakout: false, shortPullback: true, extended: true },
   shortNeedsRiskOff: false,
   longBlockedInRiskOff: false,
   minAdx: 0,
+  rsShortMax: 0.35,
+  rsLongMin: 0.4,
+  rsLongMax: 0.92,
 };
 export type Tuning = typeof TUNING;

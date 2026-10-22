@@ -1,9 +1,9 @@
-import { SignalDesk } from "@/components/signal-desk";
+import { Desk } from "@/components/desk";
 
 export default function Home() {
   return (
     <main className="flex flex-1 flex-col">
-      <SignalDesk />
+      <Desk />
     </main>
   );
 }

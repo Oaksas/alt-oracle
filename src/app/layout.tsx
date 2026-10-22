@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Altcoin signal bot",
+  title: "Alt Oracle — altcoin perp signals",
   description:
     "Personal desk for altcoin and memecoin USDT-M perpetual longs and shorts on Binance Futures.",
 };

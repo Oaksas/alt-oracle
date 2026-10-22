@@ -63,6 +63,7 @@ type Ctx = {
   regime: Regime;
   deriv: Derivatives | null;
   newsPoints: number;
+  rsRank: number | null;
   explain: boolean;
 };
 
@@ -83,6 +84,7 @@ function evalLive(c: Ctx): Evaluation | null {
     deriv: c.deriv,
     regime: c.regime,
     newsPoints: c.newsPoints,
+    rsRank: c.rsRank,
     minQuoteVolume: MIN_QUOTE_VOLUME,
     now: Date.now(),
     explain: c.explain,
@@ -118,7 +120,7 @@ export const bySetupQuality = (a: Evaluation, b: Evaluation) =>
 
 const nextClose = (ms: number, now: number) => Math.ceil((now + 1) / ms) * ms;
 
-const g = globalThis as unknown as { __altOracleRegime?: Record<Horizon, Regime> };
+const g = globalThis as unknown as { __altOracleRegime?: Record<Horizon, Regime>; __altOracleRs?: Map<string, number> };
 
 export async function scanMarket(): Promise<ScanResponse> {
   const warnings: string[] = [];
@@ -160,6 +162,16 @@ export async function scanMarket(): Promise<ScanResponse> {
     breadth[h] = n ? up / n : null;
   }
   const regime = marketRegime(btcFrames, breadth);
+
+  const weekly = rows
+    .map((r) => {
+      const c = r.frames["1d"].candles;
+      return [r.ticker.symbol, c.length > 8 ? c[c.length - 1].close / c[c.length - 8].close - 1 : null] as const;
+    })
+    .filter((x): x is readonly [string, number] => x[1] != null)
+    .sort((a, b) => a[1] - b[1]);
+  const rs = new Map(weekly.map(([sym], i) => [sym, weekly.length > 1 ? i / (weekly.length - 1) : 0.5]));
+  g.__altOracleRs = rs;
   g.__altOracleRegime = regime;
 
   type Cand = { row: (typeof rows)[number]; horizon: Horizon; side: Side; score: number };
@@ -168,7 +180,7 @@ export async function scanMarket(): Promise<ScanResponse> {
     const newsPoints = newsScore(news, row.ticker.base) / 4;
     for (const horizon of HORIZON_LIST) {
       for (const side of SIDES) {
-        const ev = evalLive({ ...row, horizon, side, regime: regime[horizon], deriv: null, newsPoints, explain: false });
+        const ev = evalLive({ ...row, horizon, side, regime: regime[horizon], deriv: null, newsPoints, rsRank: rs.get(row.ticker.symbol) ?? null, explain: false });
         if (ev && !ev.failedGates.length && ev.score >= THRESHOLDS.watch - 10) {
           cands.push({ row, horizon, side, score: ev.score });
         }
@@ -193,6 +205,7 @@ export async function scanMarket(): Promise<ScanResponse> {
       regime: regime[c.horizon],
       deriv: derivs.get(sym) ?? null,
       newsPoints: newsScore(news, c.row.ticker.base) / 4,
+      rsRank: rs.get(sym) ?? null,
       explain: true,
     };
     const ev = evalLive(ctx);
@@ -242,6 +255,7 @@ export async function analyzePair(query: string): Promise<PairResponse> {
   ]);
   const regime = g.__altOracleRegime ?? marketRegime(btcFrames, { short: null, swing: null });
   const newsPoints = newsScore(news, ticker.base) / 4;
+  const rsRank = g.__altOracleRs?.get(ticker.symbol) ?? null;
 
   const notes: string[] = [];
   const q = query.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -251,7 +265,7 @@ export async function analyzePair(query: string): Promise<PairResponse> {
   const evaluations: Signal[] = [];
   for (const horizon of HORIZON_LIST) {
     for (const side of SIDES) {
-      const ctx: Ctx = { ticker, frames, horizon, side, regime: regime[horizon], deriv, newsPoints, explain: true };
+      const ctx: Ctx = { ticker, frames, horizon, side, regime: regime[horizon], deriv, newsPoints, rsRank, explain: true };
       const ev = evalLive(ctx);
       if (ev) evaluations.push(toSignal(ctx, ev, news));
     }
