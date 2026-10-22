@@ -1,196 +1,272 @@
-import type { TickerSnapshot } from "./types";
-import {
-  MAJOR_EXCLUDES,
-  STABLE_BASES,
-  categoryFor,
-  isLeveragedToken,
-  stripContractMultiplier,
-} from "./universe";
+import { INTERVAL_MS } from "./engine/config";
+import type { Candle, Derivatives, Interval, TickerSnapshot } from "./engine/types";
+import { COMMODITY_BACKED, STABLE_BASES, categoryFor, isLeveragedToken, stripContractMultiplier } from "./universe";
 
-const FUTURES_BASES = [
-  "https://www.binance.com",
-  "https://fapi.binance.com",
-];
+// fapi.binance.com is geo-blocked from some hosts; www.binance.com proxies the same USDT-M API.
+const FUTURES_BASES = ["https://www.binance.com", "https://fapi.binance.com"];
 
-async function futuresGet<T>(path: string): Promise<T> {
+export class BinanceError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+let backoffUntil = 0;
+
+export async function futuresGet<T>(path: string): Promise<T> {
+  if (Date.now() < backoffUntil) {
+    throw new BinanceError(`Binance rate limit cooldown, retry in ${Math.ceil((backoffUntil - Date.now()) / 1000)}s`, 429);
+  }
   let lastError: Error | null = null;
   for (const base of FUTURES_BASES) {
     try {
       const res = await fetch(`${base}${path}`, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (compatible; altcoin-signal-desk/1.0; +https://binance.com)",
-          Accept: "application/json",
-        },
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; alt-oracle/2.0)", Accept: "application/json" },
         cache: "no-store",
+        signal: AbortSignal.timeout(12_000),
       });
+      if (res.status === 429 || res.status === 418) {
+        const retry = Number(res.headers.get("retry-after")) || 30;
+        backoffUntil = Date.now() + retry * 1000;
+        throw new BinanceError(`Binance rate limited (${res.status})`, 429);
+      }
       if (!res.ok) {
-        lastError = new Error(`${base} ${path} -> ${res.status}`);
+        lastError = new BinanceError(`${path} -> ${res.status}`, res.status);
         continue;
       }
       return (await res.json()) as T;
     } catch (err) {
+      if (err instanceof BinanceError && err.status === 429) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
     }
   }
   throw lastError ?? new Error(`Binance Futures request failed: ${path}`);
 }
 
-export type RawTicker = {
-  symbol: string;
-  lastPrice: string;
-  priceChangePercent: string;
-  highPrice: string;
-  lowPrice: string;
-  volume: string;
-  quoteVolume: string;
-};
+type CacheEntry<T> = { value: T; expires: number; pending?: Promise<T> };
+const g = globalThis as unknown as { __altOracleCache?: Map<string, CacheEntry<unknown>> };
+const cache = (g.__altOracleCache ??= new Map());
 
-export type Kline = {
-  openTime: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-};
-
-type ExchangeInfo = {
-  symbols: {
-    symbol: string;
-    pair: string;
-    contractType: string;
-    status: string;
-    baseAsset: string;
-    quoteAsset: string;
-    marginAsset: string;
-  }[];
-};
-
-type Premium = {
-  symbol: string;
-  lastFundingRate: string;
-  markPrice: string;
-};
-
-export async function fetchKlines(
-  symbol: string,
-  interval: "1h" | "1d",
-  limit: number,
-): Promise<Kline[]> {
-  const raw = await futuresGet<(string | number)[][]>(
-    `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
+/** Memoize an async loader until `expiresAt(value)`; concurrent callers share one request. */
+export async function cached<T>(key: string, load: () => Promise<T>, expiresAt: (value: T) => number): Promise<T> {
+  const hit = cache.get(key) as CacheEntry<T> | undefined;
+  const now = Date.now();
+  if (hit?.pending) return hit.pending;
+  if (hit && hit.expires > now) return hit.value;
+  const pending = load().then(
+    (value) => {
+      cache.set(key, { value, expires: expiresAt(value) });
+      return value;
+    },
+    (err) => {
+      if (hit) cache.set(key, hit);
+      else cache.delete(key);
+      throw err;
+    },
   );
-  return raw.map((row) => ({
+  cache.set(key, { value: hit?.value as T, expires: 0, pending });
+  return pending;
+}
+
+function parseCandle(row: (string | number)[]): Candle {
+  return {
     openTime: Number(row[0]),
     open: Number(row[1]),
     high: Number(row[2]),
     low: Number(row[3]),
     close: Number(row[4]),
     volume: Number(row[5]),
-  }));
+    closeTime: Number(row[6]),
+    quoteVolume: Number(row[7]),
+    takerBuyVolume: Number(row[9]),
+  };
 }
 
-export async function fetchFuturesUniverse(): Promise<TickerSnapshot[]> {
-  const [info, tickers, premium] = await Promise.all([
-    futuresGet<ExchangeInfo>("/fapi/v1/exchangeInfo"),
-    futuresGet<RawTicker[]>("/fapi/v1/ticker/24hr"),
-    futuresGet<Premium[]>("/fapi/v1/premiumIndex"),
-  ]);
+/**
+ * Closed candles only (the forming bar is dropped so nothing repaints).
+ * Cached until the next candle closes, so rescans inside a bar are free.
+ */
+export function fetchClosedKlines(symbol: string, interval: Interval, limit: number): Promise<Candle[]> {
+  return cached(
+    `k:${symbol}:${interval}:${limit}`,
+    async () => {
+      const raw = await futuresGet<(string | number)[][]>(
+        `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(1500, limit + 1)}`,
+      );
+      const now = Date.now();
+      return raw.map(parseCandle).filter((c) => c.closeTime < now);
+    },
+    (candles) => {
+      const last = candles[candles.length - 1];
+      const next = last ? last.closeTime + INTERVAL_MS[interval] : Date.now() + 60_000;
+      return Math.max(Date.now() + 5_000, next + 3_000);
+    },
+  );
+}
 
-  const perps = new Set(
-    info.symbols
-      .filter(
-        (s) =>
-          s.contractType === "PERPETUAL" &&
-          s.status === "TRADING" &&
-          s.quoteAsset === "USDT" &&
-          s.marginAsset === "USDT",
-      )
-      .map((s) => s.symbol),
+/** Raw klines from `startTime`, including the forming bar. Used to resolve tracked trades. */
+export async function fetchKlinesSince(symbol: string, interval: Interval, startTime: number): Promise<Candle[]> {
+  const raw = await futuresGet<(string | number)[][]>(
+    `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&startTime=${startTime}&limit=1500`,
+  );
+  return raw.map(parseCandle);
+}
+
+type ExchangeInfo = {
+  symbols: {
+    symbol: string;
+    contractType: string;
+    status: string;
+    baseAsset: string;
+    quoteAsset: string;
+    marginAsset: string;
+    underlyingType?: string;
+    underlyingSubType?: string[];
+  }[];
+};
+type RawTicker = { symbol: string; lastPrice: string; priceChangePercent: string; quoteVolume: string };
+type Premium = { symbol: string; lastFundingRate: string; markPrice: string };
+
+const perpSymbols = () =>
+  cached(
+    "exchangeInfo",
+    async () => {
+      const info = await futuresGet<ExchangeInfo>("/fapi/v1/exchangeInfo");
+      return info.symbols
+        // Crypto USDT-M perpetuals only: TradFi perps (stocks, metals, FX) use contractType TRADIFI_PERPETUAL,
+        // index contracts use underlyingType INDEX, and gold-backed tokens are tagged as COIN.
+        .filter(
+          (s) =>
+            s.contractType === "PERPETUAL" &&
+            s.status === "TRADING" &&
+            s.quoteAsset === "USDT" &&
+            s.marginAsset === "USDT" &&
+            (s.underlyingType ?? "COIN") === "COIN" &&
+            !(s.underlyingSubType ?? []).includes("TradFi") &&
+            !COMMODITY_BACKED.has(s.baseAsset),
+        )
+        .map((s) => s.symbol);
+    },
+    () => Date.now() + 30 * 60_000,
   );
 
-  const funding = new Map(
-    premium.map((p) => [p.symbol, Number(p.lastFundingRate)] as const),
+export function fetchPremium(): Promise<Premium[]> {
+  return cached("premium", () => futuresGet<Premium[]>("/fapi/v1/premiumIndex"), () => Date.now() + 2_500);
+}
+
+/** All tradeable USDT-M perpetuals with 24h stats, mark price and current funding. */
+export function fetchFuturesUniverse(): Promise<TickerSnapshot[]> {
+  return cached(
+    "universe",
+    async () => {
+      const [perps, tickers, premium] = await Promise.all([
+        perpSymbols(),
+        futuresGet<RawTicker[]>("/fapi/v1/ticker/24hr"),
+        fetchPremium(),
+      ]);
+      const perpSet = new Set(perps);
+      const prem = new Map(premium.map((p) => [p.symbol, p] as const));
+      const out: TickerSnapshot[] = [];
+      for (const raw of tickers) {
+        if (!perpSet.has(raw.symbol) || !/^[A-Z0-9]+USDT$/.test(raw.symbol)) continue;
+        const base = raw.symbol.slice(0, -4);
+        if (STABLE_BASES.has(base) || isLeveragedToken(base)) continue;
+        const lastPrice = Number(raw.lastPrice);
+        const quoteVolume = Number(raw.quoteVolume);
+        if (!(lastPrice > 0) || !Number.isFinite(quoteVolume)) continue;
+        const p = prem.get(raw.symbol);
+        const rate = p ? Number(p.lastFundingRate) : NaN;
+        const mark = p ? Number(p.markPrice) : NaN;
+        out.push({
+          symbol: raw.symbol,
+          base,
+          lastPrice,
+          markPrice: mark > 0 ? mark : lastPrice,
+          priceChangePercent: Number(raw.priceChangePercent),
+          quoteVolume,
+          category: categoryFor(base),
+          fundingRate: Number.isFinite(rate) ? rate : null,
+        });
+      }
+      return out;
+    },
+    () => Date.now() + 15_000,
   );
-
-  const snapshots: TickerSnapshot[] = [];
-  for (const raw of tickers) {
-    if (!perps.has(raw.symbol)) continue;
-    if (!raw.symbol.endsWith("USDT")) continue;
-    if (!/^[A-Z0-9]+USDT$/.test(raw.symbol)) continue;
-    const base = raw.symbol.slice(0, -4);
-    if (STABLE_BASES.has(base) || isLeveragedToken(base)) continue;
-    const lastPrice = Number(raw.lastPrice);
-    const quoteVolume = Number(raw.quoteVolume);
-    if (!Number.isFinite(lastPrice) || lastPrice <= 0) continue;
-    if (!Number.isFinite(quoteVolume)) continue;
-    const rate = funding.get(raw.symbol);
-    snapshots.push({
-      symbol: raw.symbol,
-      base,
-      quote: "USDT",
-      lastPrice,
-      priceChangePercent: Number(raw.priceChangePercent),
-      highPrice: Number(raw.highPrice),
-      lowPrice: Number(raw.lowPrice),
-      volume: Number(raw.volume),
-      quoteVolume,
-      category: categoryFor(base),
-      fundingRate: Number.isFinite(rate) ? (rate as number) : null,
-    });
-  }
-  return snapshots;
 }
 
-export function selectUniverse(tickers: TickerSnapshot[], size = 42) {
-  const tradeable = tickers.filter((t) => !MAJOR_EXCLUDES.has(t.base));
-  const memes = tradeable
-    .filter((t) => t.category === "memecoin")
-    .sort((a, b) => b.quoteVolume - a.quoteVolume);
-  const alts = tradeable
-    .filter((t) => t.category === "altcoin")
-    .sort((a, b) => b.quoteVolume - a.quoteVolume);
+type OiHist = { sumOpenInterest: string; timestamp: number };
+type LsRatio = { longAccount: string; timestamp: number };
+type Depth = { bids: [string, string][]; asks: [string, string][] };
 
-  const memeTake = Math.min(20, memes.length);
-  const altTake = Math.min(size - memeTake, alts.length);
-  const picked = [...memes.slice(0, memeTake), ...alts.slice(0, altTake)];
-  const seen = new Set(picked.map((p) => p.symbol));
-
-  if (picked.length < size) {
-    for (const t of tradeable.sort((a, b) => b.quoteVolume - a.quoteVolume)) {
-      if (seen.has(t.symbol)) continue;
-      picked.push(t);
-      seen.add(t.symbol);
-      if (picked.length >= size) break;
-    }
-  }
-  return picked;
+/** Open interest change, account long/short ratio and top-of-book stats. Cached for 5 minutes. */
+export function fetchDerivatives(symbol: string): Promise<Derivatives> {
+  return cached(
+    `d:${symbol}`,
+    async () => {
+      const [oi, ls, depth] = await Promise.allSettled([
+        futuresGet<OiHist[]>(`/futures/data/openInterestHist?symbol=${symbol}&period=1h&limit=25`),
+        futuresGet<LsRatio[]>(`/futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=1`),
+        futuresGet<Depth>(`/fapi/v1/depth?symbol=${symbol}&limit=20`),
+      ]);
+      const d: Derivatives = { oiChange4h: null, oiChange24h: null, longAccount: null, bookImbalance: null, spreadBps: null };
+      if (oi.status === "fulfilled" && oi.value.length >= 5) {
+        const v = oi.value.map((x) => Number(x.sumOpenInterest));
+        const last = v[v.length - 1];
+        const at = (n: number) => v[Math.max(0, v.length - 1 - n)];
+        if (at(4) > 0) d.oiChange4h = ((last - at(4)) / at(4)) * 100;
+        if (at(24) > 0) d.oiChange24h = ((last - at(24)) / at(24)) * 100;
+      }
+      if (ls.status === "fulfilled" && ls.value.length) {
+        const la = Number(ls.value[ls.value.length - 1].longAccount);
+        if (Number.isFinite(la)) d.longAccount = la;
+      }
+      if (depth.status === "fulfilled" && depth.value.bids.length && depth.value.asks.length) {
+        const bids = depth.value.bids.map(([p, q]) => [Number(p), Number(q)] as const);
+        const asks = depth.value.asks.map(([p, q]) => [Number(p), Number(q)] as const);
+        const bestBid = bids[0][0];
+        const bestAsk = asks[0][0];
+        const mid = (bestBid + bestAsk) / 2;
+        const band = mid * 0.005;
+        const bidVal = bids.filter(([p]) => p >= mid - band).reduce((s, [p, q]) => s + p * q, 0);
+        const askVal = asks.filter(([p]) => p <= mid + band).reduce((s, [p, q]) => s + p * q, 0);
+        if (bidVal + askVal > 0) d.bookImbalance = (bidVal - askVal) / (bidVal + askVal);
+        d.spreadBps = ((bestAsk - bestBid) / mid) * 10_000;
+      }
+      return d;
+    },
+    () => Date.now() + 5 * 60_000,
+  );
 }
 
-export async function mapPool<T, R>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
+export type FundingPoint = { time: number; rate: number };
+
+export function fetchFundingHistory(symbol: string): Promise<FundingPoint[]> {
+  return cached(
+    `f:${symbol}`,
+    async () => {
+      const raw = await futuresGet<{ fundingTime: number; fundingRate: string }[]>(
+        `/fapi/v1/fundingRate?symbol=${symbol}&limit=1000`,
+      );
+      return raw.map((r) => ({ time: Number(r.fundingTime), rate: Number(r.fundingRate) }));
+    },
+    () => Date.now() + 60 * 60_000,
+  );
+}
+
+export async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let next = 0;
-
   async function worker() {
     while (next < items.length) {
       const i = next++;
-      results[i] = await fn(items[i]);
+      results[i] = await fn(items[i], i);
     }
   }
-
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, () => worker()),
-  );
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
   return results;
-}
-
-export function findTicker(tickers: TickerSnapshot[], base: string) {
-  return tickers.find((t) => t.base === base) ?? null;
 }
 
 export function normalizePairQuery(raw: string) {
@@ -202,25 +278,15 @@ export function resolveFuturesPair(tickers: TickerSnapshot[], query: string) {
   if (!q) return null;
   const symbol = q.endsWith("USDT") ? q : `${q}USDT`;
   const base = symbol.slice(0, -4);
-
-  const exact = tickers.find((t) => t.symbol === symbol);
+  const exact = tickers.find((t) => t.symbol === symbol) ?? tickers.find((t) => t.base === base);
   if (exact) return exact;
-
-  const byBase = tickers.find((t) => t.base === base);
-  if (byBase) return byBase;
-
-  const byUnderlying = tickers
-    .filter((t) => stripContractMultiplier(t.base) === base)
-    .sort((a, b) => b.quoteVolume - a.quoteVolume);
-  if (byUnderlying[0]) return byUnderlying[0];
-
+  const byVolume = (a: TickerSnapshot, b: TickerSnapshot) => b.quoteVolume - a.quoteVolume;
+  const underlying = tickers.filter((t) => stripContractMultiplier(t.base) === base).sort(byVolume);
+  if (underlying[0]) return underlying[0];
   if (base.length < 3) return null;
-  const fuzzy = tickers
-    .filter(
-      (t) =>
-        t.base.includes(base) ||
-        stripContractMultiplier(t.base).includes(base),
-    )
-    .sort((a, b) => b.quoteVolume - a.quoteVolume);
-  return fuzzy[0] ?? null;
+  return (
+    tickers
+      .filter((t) => t.base.includes(base) || stripContractMultiplier(t.base).includes(base))
+      .sort(byVolume)[0] ?? null
+  );
 }

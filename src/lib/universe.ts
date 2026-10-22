@@ -20,6 +20,9 @@ export const STABLE_BASES = new Set([
   "FDUSD",
 ]);
 
+/** Tokenized gold/metals listed as regular coin perps. */
+export const COMMODITY_BACKED = new Set(["XAUT", "PAXG", "XAU", "XAG", "XPT", "XPD"]);
+
 export const MAJOR_EXCLUDES = new Set(["BTC", "ETH", "WBTC", "BETH", "STETH", "BNB"]);
 
 export const MEME_BASES = new Set([

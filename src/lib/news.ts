@@ -1,4 +1,5 @@
-import type { NewsItem } from "./types";
+import { cached } from "./binance";
+import type { NewsItem } from "./engine/types";
 import { BEARISH_WORDS, BULLISH_WORDS, aliasesFor } from "./universe";
 
 const FEEDS: { source: string; url: string }[] = [
@@ -96,7 +97,11 @@ async function fetchFeed(feed: { source: string; url: string }, bases: string[])
   });
 }
 
-export async function scrapeNews(bases: string[]): Promise<NewsItem[]> {
+export function scrapeNews(bases: string[]): Promise<NewsItem[]> {
+  return cached("news", () => loadNews(bases), () => Date.now() + 5 * 60_000);
+}
+
+async function loadNews(bases: string[]): Promise<NewsItem[]> {
   const results = await Promise.allSettled(
     FEEDS.map((feed) => fetchFeed(feed, bases)),
   );

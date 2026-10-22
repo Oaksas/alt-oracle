@@ -1,13 +1,25 @@
-import { generateSignals } from "@/lib/signals";
+import { cached } from "@/lib/binance";
+import { scanMarket } from "@/lib/engine/scanner";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 120;
+
+let lastScan = 0;
 
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const force = searchParams.get("refresh") === "1";
+  const force = new URL(request.url).searchParams.get("refresh") === "1";
   try {
-    const data = await generateSignals(force);
+    // Klines are cached until candle close, so a forced rescan only refetches tickers, derivatives and news.
+    if (force && Date.now() - lastScan > 10_000) lastScan = 0;
+    const data = await cached(
+      `scan:${lastScan}`,
+      async () => {
+        const res = await scanMarket();
+        lastScan = Date.now();
+        return res;
+      },
+      () => Date.now() + 45_000,
+    );
     return Response.json(data);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Signal engine failed";
