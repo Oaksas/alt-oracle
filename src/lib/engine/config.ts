@@ -1,6 +1,6 @@
 import type { FactorKey, Horizon, Interval } from "./types";
 
-export const STRATEGY_VERSION = "2.1";
+export const STRATEGY_VERSION = "2.2";
 
 export const THRESHOLDS = { high: 78, watch: 68 };
 

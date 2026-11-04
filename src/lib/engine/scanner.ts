@@ -8,7 +8,8 @@ import {
 } from "../binance";
 import { newsForTicker, newsScore, scrapeNews } from "../news";
 import { MAJOR_EXCLUDES, binanceFuturesUrl } from "../universe";
-import { HORIZONS, INTERVAL_MS, MIN_QUOTE_VOLUME, STRATEGY_VERSION, THRESHOLDS } from "./config";
+import { HORIZONS, INTERVAL_MS, MIN_QUOTE_VOLUME, STRATEGY_VERSION } from "./config";
+import { getPolicy } from "./policy";
 import { evaluate, regimeFrom, type EvalContext } from "./evaluate";
 import { buildFrame, featuresAt, type Frame } from "./frame";
 import type {
@@ -25,9 +26,9 @@ import type {
   TickerSnapshot,
 } from "./types";
 
-const LIVE_LIMITS: Record<Exclude<Interval, "15m">, number> = { "1h": 300, "4h": 300, "1d": 260 };
-const SCAN_SIZE = 100;
-const DERIV_SHORTLIST = 30;
+const LIVE_LIMITS: Record<Exclude<Interval, "15m">, number> = { "1h": 220, "4h": 220, "1d": 210 };
+const SCAN_SIZE = 80;
+const DERIV_SHORTLIST = 18;
 const HORIZON_LIST: Horizon[] = ["short", "swing"];
 const SIDES: Side[] = ["long", "short"];
 
@@ -133,7 +134,7 @@ export async function scanMarket(): Promise<ScanResponse> {
 
   const [btcFrames, loaded, news] = await Promise.all([
     loadFrames("BTCUSDT").catch(() => null),
-    mapPool(picked, 10, async (t) => {
+    mapPool(picked, 12, async (t) => {
       try {
         return { ticker: t, frames: await loadFrames(t.symbol) };
       } catch (err) {
@@ -147,6 +148,8 @@ export async function scanMarket(): Promise<ScanResponse> {
   const rows = loaded.filter((x): x is { ticker: TickerSnapshot; frames: Frames } => x != null);
   if (rows.length < picked.length) warnings.push(`${picked.length - rows.length} pairs failed to load and were skipped.`);
   if (!news.length) warnings.push("News feeds unreachable — news overlay disabled.");
+  const learned = getPolicy();
+  if (learned.updatedAt) warnings.push(`Learner ${new Date(learned.updatedAt).toLocaleString()}: ${learned.notes[0] ?? "overlay on"}.`);
 
   const breadth = {} as Record<Horizon, number | null>;
   for (const h of HORIZON_LIST) {
@@ -181,7 +184,7 @@ export async function scanMarket(): Promise<ScanResponse> {
     for (const horizon of HORIZON_LIST) {
       for (const side of SIDES) {
         const ev = evalLive({ ...row, horizon, side, regime: regime[horizon], deriv: null, newsPoints, rsRank: rs.get(row.ticker.symbol) ?? null, explain: false });
-        if (ev && !ev.failedGates.length && ev.score >= THRESHOLDS.watch - 10) {
+        if (ev && !ev.failedGates.length && ev.score >= getPolicy().minWatch - 8) {
           cands.push({ row, horizon, side, score: ev.score });
         }
       }
@@ -217,7 +220,7 @@ export async function scanMarket(): Promise<ScanResponse> {
   return {
     generatedAt: new Date(now).toISOString(),
     strategyVersion: STRATEGY_VERSION,
-    thresholds: THRESHOLDS,
+    thresholds: { high: learned.minHigh, watch: learned.minWatch },
     regime,
     btc: { price: btcTicker?.markPrice ?? null, change24h: btcTicker?.priceChangePercent ?? null },
     universe: { eligible: eligible.length, scanned: rows.length, minQuoteVolume: MIN_QUOTE_VOLUME },
@@ -278,7 +281,7 @@ export async function analyzePair(query: string): Promise<PairResponse> {
     symbol: ticker.symbol,
     note: notes.join(" ") || null,
     generatedAt: new Date().toISOString(),
-    thresholds: THRESHOLDS,
+    thresholds: { high: getPolicy().minHigh, watch: getPolicy().minWatch },
     evaluations,
   };
 }

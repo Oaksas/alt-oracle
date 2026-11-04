@@ -2,7 +2,7 @@
 
 Personal signal desk for **altcoin and memecoin USDⓈ-M perpetual futures on Binance**. Only crypto USDT-margined perpetuals are scanned: spot pairs, TradFi perps (stocks, gold, silver, FX), tokenized gold (XAUT, PAXG) and index contracts (BTCDOM) are excluded. BTC, ETH and BNB are used as market context only.
 
-It is a rules engine, not AI, and it does not place orders. Not financial advice.
+It is a rules engine, not AI. Optional Binance Demo or live Futures keys can place isolated-margin orders from a setup. Not financial advice.
 
 ## Run locally
 
@@ -11,7 +11,7 @@ npm install
 npm run dev -- --port 43123
 ```
 
-Open [http://127.0.0.1:43123](http://127.0.0.1:43123). No API keys and no database are needed.
+Open [http://127.0.0.1:43123](http://127.0.0.1:43123). The scanner itself needs no keys. To place demo or live orders, add Futures API keys (see below).
 
 ## How signals are produced (strategy v2.1)
 
@@ -50,8 +50,28 @@ Open [http://127.0.0.1:43123](http://127.0.0.1:43123). No API keys and no databa
 - **Analyze a pair**: the full four-way evaluation (both horizons and both sides) for any crypto perp, including why each setup is rejected.
 - **Journal (forward test)**: high-priority signals are auto-logged. Outcomes are replayed from 15m candles with conservative rules; paper P&L is shown in R and in $.
 - **Backtest**: walk-forward replay of the same engine with fees and slippage, reported by minimum score.
+- **Learn**: closed journal fills (and the last backtest) retune factor weights, disable losing setup slices, and move the high-priority cutoff. Caps prevent a short streak from rewriting the book.
 
 Settings, the journal, alert history and the last backtest are stored in **browser localStorage**. No PostgreSQL is needed.
+
+## Demo or live Binance trading
+
+Orders are sent from the server with HMAC-signed USD-M Futures requests. The browser never sees the secret.
+
+1. Copy `.env.example` to `.env.local`.
+2. **Demo (recommended first):** log in at [demo.binance.com](https://demo.binance.com/en/my/settings/api-management), create an API key, set `BINANCE_FUTURES_MODE=demo`.
+3. **Live:** a production Futures key with **trading only** (no withdrawals). Set `BINANCE_FUTURES_MODE=live`. The UI asks for confirmation before every live order.
+4. Restart `npm run dev`. The desk shows wallet balance, open positions, and **Market demo** / **Limit demo** on tradeable cards.
+
+Each click:
+
+- forces **isolated** margin
+- sets leverage from the stop-distance sizer (capped at 20×)
+- sends a market order if price is in the entry zone, otherwise a GTC limit at entry
+- attaches a mark-price **stop-market** and **take-profit** (full position at TP1) as `closePosition` orders
+- refuses missed or invalidated setups
+
+Flatten closes the position at market and cancels leftover open orders on that symbol. This is not an auto-bot: nothing is sent until you click.
 
 ## Data
 

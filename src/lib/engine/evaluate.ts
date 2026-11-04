@@ -1,4 +1,5 @@
-import { FACTOR_LABELS, HORIZONS, INTERVAL_MS, THRESHOLDS, TUNING, WEIGHTS } from "./config";
+import { FACTOR_LABELS, HORIZONS, INTERVAL_MS, TUNING, WEIGHTS } from "./config";
+import { getPolicy, scaledWeights, sliceKey } from "./policy";
 import {
   featuresAt,
   nearestObstacle,
@@ -160,14 +161,14 @@ function planSetup(ctx: EvalContext, m: TfFeatures): Plan | null {
   return { setup, type, triggerQuality };
 }
 
-function factor(key: FactorKey, value: number, detail: string): FactorScore {
+function factor(key: FactorKey, value: number, detail: string, weight = WEIGHTS[key]): FactorScore {
   const v = Math.max(0, Math.min(1, value));
   return {
     key,
     label: FACTOR_LABELS[key],
-    weight: WEIGHTS[key],
+    weight,
     value: v,
-    points: v * WEIGHTS[key],
+    points: v * weight,
     detail,
   };
 }
@@ -178,6 +179,8 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
   if (!h || !m) return null;
 
   const cfg = HORIZONS[ctx.horizon];
+  const policy = getPolicy();
+  const w = scaledWeights(policy);
   const side = ctx.side;
   const s = side === "long" ? 1 : -1;
   const hiTf = ctx.high.interval;
@@ -201,6 +204,7 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     "trend",
     trend,
     `${hiTf} trend ${(tHigh * 100).toFixed(0)}/100, ${midTf} trend ${(tMid * 100).toFixed(0)}/100, ${midTf} ADX ${m.adx.toFixed(0)}${against ? `, market regime is ${ctx.regime.label} (against this side)` : ""}.`,
+    w.trend,
   );
 
   // Momentum
@@ -214,6 +218,7 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     "momentum",
     0.45 * rsiScore + 0.35 * macdScore + 0.2 * rocScore,
     `${midTf} RSI ${m.rsi.toFixed(1)}, MACD histogram ${histDir ? "with" : "against"} the trade and ${histRising ? "building" : "fading"}, 10-bar move ${(s * m.rocAtr).toFixed(1)} ATR in trade direction.`,
+    w.momentum,
   );
 
   // Volume and price action
@@ -226,6 +231,7 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     "volume",
     0.35 * plan.triggerQuality + 0.25 * dirVol + 0.25 * shareScore + 0.15 * lin(closePos, 0.4, 0.85),
     `${plan.type} setup, last ${midTf} bar volume ${m.relVol.toFixed(1)}× median ${barWithSide ? "in" : "against"} trade direction, ${(share * 100).toFixed(0)}% of last-10-bar volume on ${side === "long" ? "green" : "red"} candles.`,
+    w.volume,
   );
 
   // Open interest and order flow
@@ -249,7 +255,7 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     flowDetail += `, open interest ${pct(oi)} in 24h while price moved ${pct(priceChg)}`;
     if (imb != null) flowDetail += `, order book ${imb >= 0 ? "bid" : "ask"}-heavy (${(imb * 100).toFixed(0)}%)`;
   }
-  const fFlow = factor("flow", flowValue, `${flowDetail}.`);
+  const fFlow = factor("flow", flowValue, `${flowDetail}.`, w.flow);
 
   // Funding and positioning
   const f = ctx.fundingRate == null ? 0 : ctx.fundingRate * 100;
@@ -275,7 +281,7 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     posValue = 0.6 * fundingScore + 0.4 * lsScore;
     posDetail += `, ${(la * 100).toFixed(0)}% of accounts long`;
   }
-  const fPositioning = factor("positioning", posValue, `${posDetail}.`);
+  const fPositioning = factor("positioning", posValue, `${posDetail}.`, w.positioning);
 
   // Volatility and entry quality
   const stretch = s * m.distEma20Atr;
@@ -288,6 +294,7 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     "entry",
     0.4 * stretchScore + 0.3 * roomScore + 0.3 * bandScore,
     `${stretch.toFixed(1)} ATR from ${midTf} EMA20, stop ${rp.toFixed(1)}% away, ${setup.roomR == null ? "no swing level in the way" : `${setup.roomR.toFixed(1)}R to the next swing level`}.`,
+    w.entry,
   );
 
   // Liquidity
@@ -298,7 +305,7 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     liqValue = 0.7 * volScore + 0.3 * lin(d.spreadBps, 8, 2);
     liqDetail += `, spread ${d.spreadBps.toFixed(1)} bps`;
   }
-  const fLiquidity = factor("liquidity", liqValue, `${liqDetail}.`);
+  const fLiquidity = factor("liquidity", liqValue, `${liqDetail}.`, w.liquidity);
 
   const factors = [fTrend, fMomentum, fVolume, fFlow, fPositioning, fEntry, fLiquidity];
   const news = Math.max(-3, Math.min(3, s * ctx.newsPoints));
@@ -323,6 +330,11 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
     if (side === "long" && ctx.rsRank > TUNING.rsLongMax) failed.push(`Already a top performer this week (relative strength ${(ctx.rsRank * 100).toFixed(0)}th percentile) — multi-day winners have mean-reverted`);
   }
   if (m.adx < TUNING.minAdx) failed.push(`${midTf} ADX ${m.adx.toFixed(0)} is too weak for a trend trade`);
+  const learnedSlice = sliceKey(ctx.horizon, side, plan.type);
+  if (policy.disabledSlices.includes(learnedSlice)) {
+    failed.push(`Learner turned off ${side} ${plan.type} ${ctx.horizon} after losing trades in that slice`);
+  }
+  const sliceFloor = policy.sliceMinScore[`${ctx.horizon}-${side}`];
 
   const status = liveStatus(side, setup, ctx.livePrice);
   if (status === "missed") failed.push("Price already ran more than 0.6R past the entry — do not chase");
@@ -330,8 +342,9 @@ export function evaluate(ctx: EvalContext): Evaluation | null {
 
   let tier: Tier = "none";
   if (!failed.length) {
-    if (score >= THRESHOLDS.high) tier = "high";
-    else if (score >= THRESHOLDS.watch) tier = "watch";
+    const highCut = sliceFloor != null ? Math.max(policy.minHigh, sliceFloor) : policy.minHigh;
+    if (score >= highCut) tier = "high";
+    else if (score >= policy.minWatch) tier = "watch";
   }
 
   const reasons: string[] = [];

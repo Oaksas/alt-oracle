@@ -1,6 +1,8 @@
 "use client";
 
+import { AccountBar } from "@/components/account-bar";
 import { BacktestPanel } from "@/components/backtest-panel";
+import { LearnPanel } from "@/components/learn-panel";
 import { JournalPanel } from "@/components/journal-panel";
 import { PairLookup } from "@/components/pair-lookup";
 import { SignalCard } from "@/components/signal-card";
@@ -10,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { alert, isFinal, toEntry, useJournal, useSeen, useSettings, type JournalEntry } from "@/lib/client/journal";
+import { useBroker } from "@/lib/client/use-broker";
 import { useLivePrices, useNow } from "@/lib/client/use-live-prices";
 import type { TradeResult } from "@/lib/engine/simulate";
 import { liveStatus } from "@/lib/engine/status";
@@ -41,6 +44,7 @@ export function Desk() {
   );
   const { prices, feed, updatedAt } = useLivePrices();
   const [settings, setSettings] = useSettings();
+  const broker = useBroker();
   const [journal, setJournal] = useJournal();
   const [, setSeen] = useSeen();
   const now = useNow(1000);
@@ -115,16 +119,39 @@ export function Desk() {
       });
       if (!res.ok) return;
       const json = (await res.json()) as { time: number; results: Record<string, TradeResult | { error: string }> };
-      setJournal((prev) =>
-        prev.map((e) => {
-          const r = json.results[e.id];
-          if (!r || "error" in r) return e;
-          if (e.result?.state !== "closed" && r.state === "closed") {
-            alert(`${e.symbol} ${e.side} closed`, `${r.exitReason} · ${r.r >= 0 ? "+" : ""}${r.r.toFixed(2)}R`, settingsRef.current);
-          }
-          return { ...e, result: r, checkedAt: json.time };
-        }),
-      );
+      const next = journalRef.current.map((e) => {
+        const r = json.results[e.id];
+        if (!r || "error" in r) return e;
+        if (e.result?.state !== "closed" && r.state === "closed") {
+          alert(`${e.symbol} ${e.side} closed`, `${r.exitReason} · ${r.r >= 0 ? "+" : ""}${r.r.toFixed(2)}R`, settingsRef.current);
+        }
+        return { ...e, result: r, checkedAt: json.time };
+      });
+      setJournal(() => next);
+      const payload = next
+        .filter((e) => e.setup)
+        .map((e) => ({
+          id: e.id,
+          symbol: e.symbol,
+          side: e.side,
+          horizon: e.horizon,
+          score: e.score,
+          tier: e.tier,
+          setup: e.setup,
+          factorValues: e.factorValues ?? null,
+          statusAtSignal: e.statusAtSignal,
+          signalTime: e.signalTime,
+          result: e.result
+            ? { state: e.result.state, r: e.result.r, tp1Hit: e.result.tp1Hit, exitReason: e.result.exitReason }
+            : null,
+          checkedAt: json.time,
+        }));
+      const closed = payload.some((e) => e.result?.state === "closed");
+      void fetch("/api/journal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entries: payload, learn: closed }),
+      }).catch(() => undefined);
     } finally {
       setResolving(false);
     }
@@ -232,6 +259,7 @@ export function Desk() {
       </div>
 
       <SettingsBar settings={settings} setSettings={setSettings} />
+      <AccountBar broker={broker} settings={settings} onUseBalance={(equity) => setSettings((s) => ({ ...s, equity }))} />
 
       <Tabs defaultValue="signals">
         <TabsList className="flex-wrap">
@@ -239,6 +267,7 @@ export function Desk() {
           <TabsTrigger value="analyze">Analyze a pair</TabsTrigger>
           <TabsTrigger value="journal">Journal {journal.length ? `(${journal.length})` : ""}</TabsTrigger>
           <TabsTrigger value="backtest">Backtest</TabsTrigger>
+          <TabsTrigger value="learn">Learn</TabsTrigger>
         </TabsList>
 
         <TabsContent value="signals" className="mt-4 flex flex-col gap-4">
@@ -273,8 +302,8 @@ export function Desk() {
 
           {data && (
             <div className="grid gap-6 lg:grid-cols-2">
-              <Column title="Enter long" icon={<TrendingUp className="size-5 text-emerald-400" />} rows={visible.long} empty="No long setup passes every filter right now. That is a valid answer — no trade beats a forced trade." prices={prices} settings={settings} trackedIds={trackedIds} onTrack={track} />
-              <Column title="Enter short" icon={<TrendingDown className="size-5 text-red-400" />} rows={visible.short} empty="No short setup passes every filter right now. Shorts need a downtrend, a bounce into resistance and a coin that is among the weakest this week." prices={prices} settings={settings} trackedIds={trackedIds} onTrack={track} />
+              <Column title="Enter long" icon={<TrendingUp className="size-5 text-emerald-400" />} rows={visible.long} empty="No long setup passes every filter right now. That is a valid answer — no trade beats a forced trade." prices={prices} settings={settings} trackedIds={trackedIds} onTrack={track} broker={broker} />
+              <Column title="Enter short" icon={<TrendingDown className="size-5 text-red-400" />} rows={visible.short} empty="No short setup passes every filter right now. Shorts need a downtrend, a bounce into resistance and a coin that is among the weakest this week." prices={prices} settings={settings} trackedIds={trackedIds} onTrack={track} broker={broker} />
             </div>
           )}
 
@@ -308,7 +337,7 @@ export function Desk() {
         </TabsContent>
 
         <TabsContent value="analyze" className="mt-4">
-          <PairLookup prices={prices} settings={settings} trackedIds={trackedIds} onTrack={track} />
+          <PairLookup prices={prices} settings={settings} trackedIds={trackedIds} onTrack={track} broker={broker} />
         </TabsContent>
         <TabsContent value="journal" className="mt-4">
           <JournalPanel journal={journal} setJournal={setJournal} prices={prices} settings={settings} resolving={resolving} onResolve={() => void resolve()} />
@@ -316,11 +345,14 @@ export function Desk() {
         <TabsContent value="backtest" className="mt-4">
           <BacktestPanel />
         </TabsContent>
+        <TabsContent value="learn" className="mt-4">
+          <LearnPanel journal={journal} />
+        </TabsContent>
       </Tabs>
 
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Not financial advice. Leverage multiplies both outcomes; size from the stop, use isolated margin, and expect memecoins to wick through
-        levels.
+        Not financial advice. Demo keys trade fake balances; live keys send real isolated-margin futures orders. Leverage multiplies both
+        outcomes; size from the stop and expect memecoins to wick through levels.
       </p>
     </div>
   );
@@ -335,6 +367,7 @@ function Column({
   settings,
   trackedIds,
   onTrack,
+  broker,
 }: {
   title: string;
   icon: React.ReactNode;
@@ -344,6 +377,7 @@ function Column({
   settings: ReturnType<typeof useSettings>[0];
   trackedIds: Set<string>;
   onTrack: (s: Signal) => void;
+  broker: ReturnType<typeof useBroker>;
 }) {
   return (
     <section className="flex flex-col gap-4">
@@ -357,7 +391,7 @@ function Column({
       {rows.length === 0 ? (
         <div className="rounded-xl border border-dashed px-4 py-10 text-sm text-muted-foreground">{empty}</div>
       ) : (
-        rows.map((s) => <SignalCard key={s.id} signal={s} livePrice={prices[s.symbol]} settings={settings} tracked={trackedIds.has(s.id)} onTrack={onTrack} />)
+        rows.map((s) => <SignalCard key={s.id} signal={s} livePrice={prices[s.symbol]} settings={settings} tracked={trackedIds.has(s.id)} onTrack={onTrack} broker={broker} />)
       )}
     </section>
   );

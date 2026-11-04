@@ -27,6 +27,7 @@ export type JournalEntry = {
   binanceUrl: string;
   result: TradeResult | null;
   checkedAt: number | null;
+  factorValues?: number[];
 };
 
 const DEFAULT_SETTINGS: Settings = { equity: 1000, riskPct: 1, notify: true, sound: true, autoTrack: true };
@@ -54,6 +55,7 @@ export function toEntry(s: Signal, auto: boolean): JournalEntry | null {
     binanceUrl: s.binanceUrl,
     result: null,
     checkedAt: null,
+    factorValues: s.factors.map((f) => f.value),
   };
 }
 

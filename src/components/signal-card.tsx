@@ -4,11 +4,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import type { Settings } from "@/lib/client/journal";
+import type { BrokerApi } from "@/lib/client/use-broker";
 import { sizePosition } from "@/lib/engine/sizing";
 import { formatPrice, liveStatus, rMultiple } from "@/lib/engine/status";
 import type { LiveStatus, Signal } from "@/lib/engine/types";
 import { cn } from "@/lib/utils";
-import { BookmarkCheck, BookmarkPlus, ChevronDown, ExternalLink } from "lucide-react";
+import { BookmarkCheck, BookmarkPlus, ChevronDown, ExternalLink, Send } from "lucide-react";
 import { useState } from "react";
 
 const STATUS: Record<LiveStatus, { label: string; className: string; hint: string }> = {
@@ -24,14 +25,17 @@ export function SignalCard({
   settings,
   tracked,
   onTrack,
+  broker,
 }: {
   signal: Signal;
   livePrice: number | undefined;
   settings: Settings;
   tracked: boolean;
   onTrack: (s: Signal) => void;
+  broker?: BrokerApi;
 }) {
   const [open, setOpen] = useState(false);
+  const [tradeMsg, setTradeMsg] = useState<string | null>(null);
   const setup = signal.setup;
   const price = livePrice ?? signal.livePrice;
   const status = setup ? liveStatus(signal.side, setup, price) : signal.status;
@@ -139,10 +143,47 @@ export function SignalCard({
               {tracked ? "In journal" : "Track"}
             </Button>
           )}
+          {setup && tradeable && broker && (
+            <Button
+              size="sm"
+              disabled={!broker.account?.configured || !broker.account.canTrade || broker.busy === signal.symbol || status === "missed" || status === "invalid"}
+              onClick={() => {
+                setTradeMsg(null);
+                void broker
+                  .place({
+                    symbol: signal.symbol,
+                    side: signal.side,
+                    setup,
+                    status,
+                    livePrice: price,
+                    equity: settings.equity,
+                    riskPct: settings.riskPct,
+                  })
+                  .then((r) => {
+                    onTrack(signal);
+                    const extra = r.protective.errors.length ? ` Protective orders: ${r.protective.errors.join(" ")}` : "";
+                    setTradeMsg(
+                      `${r.mode === "live" ? "LIVE" : "Demo"} ${r.orderType} ${r.side.toUpperCase()} ${r.quantity} ${signal.base} @ ${r.leverage}× isolated.${extra}`,
+                    );
+                  })
+                  .catch((e) => setTradeMsg(e instanceof Error ? e.message : String(e)));
+              }}
+            >
+              <Send />
+              {broker.busy === signal.symbol
+                ? "Sending…"
+                : !broker.account?.configured
+                  ? "Connect Binance to trade"
+                  : status === "wait"
+                    ? `Limit ${broker.account.mode === "live" ? "LIVE" : "demo"}`
+                    : `Market ${broker.account.mode === "live" ? "LIVE" : "demo"}`}
+            </Button>
+          )}
           <a href={signal.binanceUrl} target="_blank" rel="noreferrer" className="ml-auto text-xs text-sky-300 hover:underline">
             Open {signal.symbol} perpetual on Binance →
           </a>
         </div>
+        {tradeMsg && <p className="text-xs leading-relaxed text-muted-foreground">{tradeMsg}</p>}
 
         {open && (
           <div className="flex flex-col gap-2 border-t pt-3">

@@ -1,6 +1,7 @@
 import { fetchClosedKlines, fetchFundingHistory, fetchFuturesUniverse, mapPool, type FundingPoint } from "../binance";
 import { MAJOR_EXCLUDES } from "../universe";
 import { HORIZONS, MIN_QUOTE_VOLUME, STRATEGY_VERSION, THRESHOLDS, TUNING } from "./config";
+import { withoutLearnAsync } from "./policy";
 import { evaluate, regimeFrom } from "./evaluate";
 import { buildFrame, featuresAt, indexAtTime, type Frame } from "./frame";
 import { simulateTrade } from "./simulate";
@@ -84,6 +85,10 @@ function stats(minScore: number, trades: Trade[]): BucketStats {
  * backtest scores those factors neutrally; live scores can differ by a few points.
  */
 export async function runBacktest(symbolCount = 30): Promise<BacktestResponse> {
+  return withoutLearnAsync(() => runBacktestInner(symbolCount));
+}
+
+async function runBacktestInner(symbolCount: number): Promise<BacktestResponse> {
   const tickers = await fetchFuturesUniverse();
   const symbols = tickers
     .filter((t) => !MAJOR_EXCLUDES.has(t.base) && t.quoteVolume >= MIN_QUOTE_VOLUME)
