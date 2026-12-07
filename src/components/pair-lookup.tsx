@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Settings } from "@/lib/client/journal";
-import type { BrokerApi } from "@/lib/client/use-broker";
 import type { PairResponse, Signal } from "@/lib/engine/types";
 import { Search } from "lucide-react";
 import { useState } from "react";
@@ -15,13 +14,11 @@ export function PairLookup({
   settings,
   trackedIds,
   onTrack,
-  broker,
 }: {
   prices: Record<string, number>;
   settings: Settings;
   trackedIds: Set<string>;
   onTrack: (s: Signal) => void;
-  broker?: BrokerApi;
 }) {
   const [query, setQuery] = useState("");
   const [data, setData] = useState<PairResponse | null>(null);
@@ -95,7 +92,6 @@ export function PairLookup({
                   settings={settings}
                   tracked={trackedIds.has(s.id)}
                   onTrack={onTrack}
-                  broker={broker}
                 />
               ))}
             </div>

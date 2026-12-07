@@ -50,6 +50,10 @@ type CacheEntry<T> = { value: T; expires: number; pending?: Promise<T> };
 const g = globalThis as unknown as { __altOracleCache?: Map<string, CacheEntry<unknown>> };
 const cache = (g.__altOracleCache ??= new Map());
 
+export function bustCache(key: string) {
+  cache.delete(key);
+}
+
 /** Memoize an async loader until `expiresAt(value)`; concurrent callers share one request. */
 export async function cached<T>(key: string, load: () => Promise<T>, expiresAt: (value: T) => number): Promise<T> {
   const hit = cache.get(key) as CacheEntry<T> | undefined;
@@ -115,83 +119,122 @@ export async function fetchKlinesSince(symbol: string, interval: Interval, start
   return raw.map(parseCandle);
 }
 
-type ExchangeInfo = {
-  symbols: {
-    symbol: string;
-    contractType: string;
-    status: string;
-    baseAsset: string;
-    quoteAsset: string;
-    marginAsset: string;
-    underlyingType?: string;
-    underlyingSubType?: string[];
-  }[];
+type ExchangeSymbol = {
+  symbol: string;
+  contractType: string;
+  status: string;
+  baseAsset: string;
+  quoteAsset: string;
+  marginAsset: string;
+  underlyingType?: string;
+  underlyingSubType?: string[];
 };
+type ExchangeInfo = { symbols: ExchangeSymbol[] };
 type RawTicker = { symbol: string; lastPrice: string; priceChangePercent: string; quoteVolume: string };
 type Premium = { symbol: string; lastFundingRate: string; markPrice: string };
 
-const perpSymbols = () =>
+export type EquityMarket = "US" | "HK" | "KR" | "TW" | "CN";
+
+const EQUITY_MARKET: Record<string, EquityMarket> = {
+  EQUITY: "US",
+  HK_EQUITY: "HK",
+  KR_EQUITY: "KR",
+  TW_EQUITY: "TW",
+  CN_EQUITY: "CN",
+};
+
+const listedUsdt = () =>
   cached(
-    "exchangeInfo",
+    "exchangeInfo:v2",
     async () => {
       const info = await futuresGet<ExchangeInfo>("/fapi/v1/exchangeInfo");
-      return info.symbols
-        // Crypto USDT-M perpetuals only: TradFi perps (stocks, metals, FX) use contractType TRADIFI_PERPETUAL,
-        // index contracts use underlyingType INDEX, and gold-backed tokens are tagged as COIN.
-        .filter(
-          (s) =>
-            s.contractType === "PERPETUAL" &&
-            s.status === "TRADING" &&
-            s.quoteAsset === "USDT" &&
-            s.marginAsset === "USDT" &&
-            (s.underlyingType ?? "COIN") === "COIN" &&
-            !(s.underlyingSubType ?? []).includes("TradFi") &&
-            !COMMODITY_BACKED.has(s.baseAsset),
-        )
-        .map((s) => s.symbol);
+      return info.symbols.filter((s) => s.status === "TRADING" && s.quoteAsset === "USDT" && s.marginAsset === "USDT");
     },
     () => Date.now() + 30 * 60_000,
   );
+
+function isCryptoPerp(s: ExchangeSymbol) {
+  return (
+    s.contractType === "PERPETUAL" &&
+    (s.underlyingType ?? "COIN") === "COIN" &&
+    !(s.underlyingSubType ?? []).includes("TradFi") &&
+    !COMMODITY_BACKED.has(s.baseAsset)
+  );
+}
+
+function isStockPerp(s: ExchangeSymbol) {
+  return s.contractType === "TRADIFI_PERPETUAL" && (s.underlyingType ?? "") in EQUITY_MARKET;
+}
+
+const perpSymbols = async () => (await listedUsdt()).filter(isCryptoPerp).map((s) => s.symbol);
 
 export function fetchPremium(): Promise<Premium[]> {
   return cached("premium", () => futuresGet<Premium[]>("/fapi/v1/premiumIndex"), () => Date.now() + 2_500);
 }
 
-/** All tradeable USDT-M perpetuals with 24h stats, mark price and current funding. */
+type QuoteRow = {
+  symbol: string;
+  base: string;
+  lastPrice: number;
+  markPrice: number;
+  priceChangePercent: number;
+  quoteVolume: number;
+  fundingRate: number | null;
+};
+
+async function quoteRows(symbols: Set<string>): Promise<QuoteRow[]> {
+  const [tickers, premium] = await Promise.all([futuresGet<RawTicker[]>("/fapi/v1/ticker/24hr"), fetchPremium()]);
+  const prem = new Map(premium.map((p) => [p.symbol, p] as const));
+  const out: QuoteRow[] = [];
+  for (const raw of tickers) {
+    if (!symbols.has(raw.symbol) || !/^[A-Z0-9]+USDT$/.test(raw.symbol)) continue;
+    const base = raw.symbol.slice(0, -4);
+    if (STABLE_BASES.has(base) || isLeveragedToken(base)) continue;
+    const lastPrice = Number(raw.lastPrice);
+    const quoteVolume = Number(raw.quoteVolume);
+    if (!(lastPrice > 0) || !Number.isFinite(quoteVolume)) continue;
+    const p = prem.get(raw.symbol);
+    const rate = p ? Number(p.lastFundingRate) : NaN;
+    const mark = p ? Number(p.markPrice) : NaN;
+    out.push({
+      symbol: raw.symbol,
+      base,
+      lastPrice,
+      markPrice: mark > 0 ? mark : lastPrice,
+      priceChangePercent: Number(raw.priceChangePercent),
+      quoteVolume,
+      fundingRate: Number.isFinite(rate) ? rate : null,
+    });
+  }
+  return out;
+}
+
+/** Crypto USDT-M perpetuals with 24h stats, mark price and current funding. */
 export function fetchFuturesUniverse(): Promise<TickerSnapshot[]> {
   return cached(
     "universe",
     async () => {
-      const [perps, tickers, premium] = await Promise.all([
-        perpSymbols(),
-        futuresGet<RawTicker[]>("/fapi/v1/ticker/24hr"),
-        fetchPremium(),
-      ]);
-      const perpSet = new Set(perps);
-      const prem = new Map(premium.map((p) => [p.symbol, p] as const));
-      const out: TickerSnapshot[] = [];
-      for (const raw of tickers) {
-        if (!perpSet.has(raw.symbol) || !/^[A-Z0-9]+USDT$/.test(raw.symbol)) continue;
-        const base = raw.symbol.slice(0, -4);
-        if (STABLE_BASES.has(base) || isLeveragedToken(base)) continue;
-        const lastPrice = Number(raw.lastPrice);
-        const quoteVolume = Number(raw.quoteVolume);
-        if (!(lastPrice > 0) || !Number.isFinite(quoteVolume)) continue;
-        const p = prem.get(raw.symbol);
-        const rate = p ? Number(p.lastFundingRate) : NaN;
-        const mark = p ? Number(p.markPrice) : NaN;
-        out.push({
-          symbol: raw.symbol,
-          base,
-          lastPrice,
-          markPrice: mark > 0 ? mark : lastPrice,
-          priceChangePercent: Number(raw.priceChangePercent),
-          quoteVolume,
-          category: categoryFor(base),
-          fundingRate: Number.isFinite(rate) ? rate : null,
-        });
-      }
-      return out;
+      const rows = await quoteRows(new Set(await perpSymbols()));
+      return rows.map((row) => ({ ...row, category: categoryFor(row.base) }));
+    },
+    () => Date.now() + 15_000,
+  );
+}
+
+export type StockTicker = QuoteRow & { market: EquityMarket };
+
+/** Equity perpetuals (US, Hong Kong, Korea, Taiwan, China). Commodities and FX are left out. */
+export function fetchStockUniverse(): Promise<StockTicker[]> {
+  return cached(
+    "universe:stocks",
+    async () => {
+      const listed = await listedUsdt();
+      const market = new Map(listed.filter(isStockPerp).map((s) => [s.symbol, EQUITY_MARKET[s.underlyingType ?? ""]] as const));
+      const rows = await quoteRows(new Set(market.keys()));
+      return rows.flatMap((row) => {
+        const venue = market.get(row.symbol);
+        return venue ? [{ ...row, market: venue }] : [];
+      });
     },
     () => Date.now() + 15_000,
   );
